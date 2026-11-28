@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1] - 2026-11-28
+
+### Maintenance
+
+- bump actions/setup-node from 4 to 7 (#10)
+- bump actions/create-github-app-token from 2 to 3 (#12)
+
 ## [1.1.0] - 2026-11-28
 
 ### Maintenance

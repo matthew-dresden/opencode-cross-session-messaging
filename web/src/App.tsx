@@ -1,5 +1,5 @@
 import { createSignal, onCleanup, onMount } from "solid-js"
-import { createRelayConnection } from "./ws"
+import { createRelayConnection, extractUrlToken } from "./ws"
 import type { ActivityEntry, ClientInfo, DashboardEvent, PendingAskInfo, ServerActivityEntry, SessionInfo } from "./types"
 import { Overview } from "./components/Overview"
 import { SessionsPanel } from "./components/SessionsPanel"
@@ -12,18 +12,57 @@ const RELAY_TOKEN_STORAGE_KEY = "csm-relay-token"
 
 /**
  * Shared relay token for the token-authed /ws endpoint (security
- * remediation 2026-11). Resolved once per dashboard load: from
- * localStorage, else the operator is prompted; the value is cached so a
- * reconnect loop never re-prompts. Empty input means "no token" and the
- * server will answer 401 until a token is supplied on a reload.
+ * remediation 2026-11; the recovery loop is #2857). Resolution order per
+ * dashboard load: a one-shot ?token= URL param (consumed and stripped from
+ * the address bar so the token never lingers there), then localStorage,
+ * else the operator is prompted; the value is cached so ordinary
+ * reconnects never re-prompt. Empty input means "no token" and the server
+ * will answer 401 until a token is supplied.
  */
+function storeRelayToken(token: string): void {
+  localStorage.setItem(RELAY_TOKEN_STORAGE_KEY, token)
+}
+
+function consumeUrlToken(): string | undefined {
+  const fromUrl = extractUrlToken(window.location.search)
+  if (!fromUrl) return undefined
+  storeRelayToken(fromUrl)
+  // One-shot: strip the token from the address bar (and the history entry)
+  // immediately so it does not linger in the browser chrome or history.
+  window.history.replaceState(null, "", window.location.pathname)
+  return fromUrl
+}
+
 function resolveRelayToken(): string | undefined {
+  const fromUrl = consumeUrlToken()
+  if (fromUrl) return fromUrl
   const stored = localStorage.getItem(RELAY_TOKEN_STORAGE_KEY)?.trim()
   if (stored) return stored
   const entered = window.prompt("Relay shared token:")?.trim()
   if (!entered) return undefined
-  localStorage.setItem(RELAY_TOKEN_STORAGE_KEY, entered)
+  storeRelayToken(entered)
   return entered
+}
+
+/**
+ * Stale-token recovery (#2857): the relay confirmed THIS stored token was
+ * rejected (401). Clear it, re-prompt once per rejection up to a small cap
+ * (so a wrong pasted token cannot turn into a prompt loop), and hand the
+ * fresh token back to the connection loop. Beyond the cap the loop retries
+ * quietly; a page reload restarts the recovery.
+ */
+let staleTokenPrompts = 0
+const STALE_TOKEN_PROMPT_CAP = 2
+function handleAuthFailure(setToken: (t: string | undefined) => void): void {
+  localStorage.removeItem(RELAY_TOKEN_STORAGE_KEY)
+  if (staleTokenPrompts >= STALE_TOKEN_PROMPT_CAP) return
+  staleTokenPrompts += 1
+  const entered = window.prompt(
+    "The relay rejected the stored token as stale. Enter the current shared token:",
+  )?.trim()
+  if (!entered) return
+  storeRelayToken(entered)
+  setToken(entered)
 }
 
 export default function App() {
@@ -114,9 +153,16 @@ export default function App() {
   }
 
   onMount(() => {
-    const conn = createRelayConnection({
+    let conn: ReturnType<typeof createRelayConnection> | null = null
+    conn = createRelayConnection({
       onEvent: handleEvent,
-      onStatus: setConnected,
+      onStatus: (live) => {
+        if (live) staleTokenPrompts = 0
+        setConnected(live)
+      },
+      onAuthFailure: () => {
+        if (conn) handleAuthFailure((t) => conn?.setToken(t))
+      },
       token: resolveRelayToken(),
     })
     onCleanup(() => conn.dispose())

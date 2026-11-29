@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.0] - 2026-11-29
+
+### Added
+
+- the stale-token recovery and the one-shot ?token= consumption (#16)
+
+### Documentation
+
+- the translation parity pass (four tools, connect_relay, the security model) (#15)
+
+### Maintenance
+
+- bump actions/setup-node from 4 to 7 (#10)
+- bump actions/create-github-app-token from 2 to 3 (#12)
+
 ## [1.1.0] - 2026-11-28
 
 ### Maintenance

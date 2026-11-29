@@ -17,13 +17,14 @@
 
 **为什么用基于文件的 IPC？** Session 可能跑在不同的 daemon 进程里（比如不同终端窗口）。基于文件的传输层（`~/.local/state/opencode/messages/`）让跨 daemon 通信不需要共享服务进程。每个 daemon 运行一个 `InboxWatcher`，轮询属于自己 session 的入站请求。
 
-## 三个工具
+## 四个工具
 
 | 工具 | 用途 |
 |---|---|
 | `register_session(summary)` | 把当前 session 的任务概要注册到共享 registry |
 | `list_sessions(includeSelf?)` | 读 registry，给 `ask_session` 挑目标（默认过滤掉自己；>24h 陈旧条目自动隐藏） |
 | `ask_session(sessionId, question, timeoutMs?)` | 向目标 session 发问 + 等 AI 回复。**从不 throw**——所有失败路径都返回可读的错误文本 |
+| `connect_relay(url, token?)` | 把本 daemon 连到 relay 服务器。安全门：必须 https（仅回环/localhost 允许 http）、host 必须在操作者维护的 `allowedRelayHosts` 白名单内、token 取自参数、`CROSS_SESSION_RELAY_TOKEN`、`RELAY_TOKEN` 或已存配置 token。拒绝时返回修复建议文本，不持久化任何内容 |
 
 `ask_session` 默认超时 60 秒，上限 10 分钟。无论什么失败（目标不存在、超时、abort、空回复），都返回描述性错误文本，绝不抛异常。
 
@@ -70,6 +71,18 @@ Session A (Daemon 1)                    Session B (Daemon 2)
 - **进程内**：异步 promise 链（`writeChain`）串行化同一 daemon 进程内所有对 registry 的读-改-写操作
 - **跨进程**：POSIX temp+rename 原子性保证读取方永远看不到半写文件。跨进程并发写入时 last writer wins
 - **陈旧兜底**：每条 registry 条目在 `updatedAt` 上带 24h TTL，作为 `session.deleted` 事件万一漏触发时的防线
+
+## 安全模型（v1.0.1）
+
+中继路径（唯一离开本机的面）强制执行以下控制。本地文件 IPC 留在用户自己的状态目录内；其 registry、请求/响应、relay-config 与 token 文件均为属主只读（0600）。例外是抑制文件（`cross-session-suppressed.json`），为既有代码的明文 0644。
+
+- **共享 token 认证**：relay 服务器在每一个数据面（`/api/*`、`/stats`、`/ws`）都要求共享 token。客户端以 `Authorization: Bearer <token>` 发送；在无法携带 header 的场合（dashboard WebSocket）用 `?token=<token>`。token 值永不写日志。两侧的解析顺序：
+  - server：`--token`，其次 `RELAY_TOKEN`，再次状态目录里 0600 的 token 文件 `cross-session-relay-token`，最后生成并持久化一个到该文件。
+  - client：`connect_relay` 的 token 参数，其次 `CROSS_SESSION_RELAY_TOKEN`，再次 `RELAY_TOKEN`，最后上次 connect 写入 `cross-session-relay.json` 的 token。客户端从不生成 token。
+  生成的 token 为 256 位；操作者提供的 token 应当强度相当，且 env / token 文件通道优于会暴露在本地进程列表里的 `--token`。
+- **默认回环绑定**：除非操作者显式传 `--host`，relay 绑定 `127.0.0.1`；绑定更宽的接口是操作者的明确决定。
+- **主机 allowlist**：`connect_relay` 只接受 host 在 relay 配置文件（`cross-session-relay.json`）的 `allowedRelayHosts` 白名单里的 relay URL。空白名单拒绝一切 connect。拒绝时点名违规 host 与配置路径，方便操作者修复。白名单不可通过任何工具写入：调用方的模型永远无法自行放宽自己的 relay 权限。
+- **https 强制**：明文 `http` 仅接受回环/localhost relay（本地开发例外）；其余 relay URL 必须使用 https。插件初始化与配置轮询器执行同一策略。
 
 ## TUI 插件
 

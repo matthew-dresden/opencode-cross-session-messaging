@@ -4,7 +4,7 @@
 
 An [OpenCode](https://opencode.ai) **plugin** that lets multiple sessions on the same machine communicate with each other — regardless of whether they share the same daemon process. Any session can register its task summary to a shared registry, discover other active sessions, and send a **blocking question** to a target session, which automatically generates an AI reply.
 
-> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + **242 unit tests, 0 failures** + clean `tsc --noEmit`.
+> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + **251 unit tests, 0 failures** + clean `tsc --noEmit`.
 
 ## Why
 
@@ -164,7 +164,7 @@ After changing the config, **fully quit and reopen** OpenCode.
 ```bash
 bun install
 bun run typecheck    # tsc --noEmit
-bun test             # 242 tests / 21 files
+bun test             # 251 tests / 21 files
 ```
 
 ## Directory Structure

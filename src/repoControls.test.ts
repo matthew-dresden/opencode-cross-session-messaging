@@ -151,6 +151,28 @@ function pullRequestWorkflows(): Map<string, string[]> {
   return found
 }
 
+/** The raw lines of one job of a workflow (the job key line through its last line). */
+function jobLines(workflow: string, id: string): string[] {
+  const lines = topLevelBlock(workflow, "jobs")
+  const start = lines.findIndex((line) => line.trimEnd() === `  ${id}:`)
+  if (start === -1) return []
+  const end = lines.findIndex((line, index) => index > start && /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line))
+  return lines.slice(start, end === -1 ? undefined : end)
+}
+
+/** The step blocks (text from `- ` to the next step) of one job. */
+function stepBlocks(workflow: string, id: string): string[] {
+  return jobLines(workflow, id)
+    .join("\n")
+    .split(/^ {6}- /m)
+    .slice(1)
+}
+
+/** Uncommented lines that gate or soften a job or step: `if:` and `continue-on-error`. */
+function gatingLines(text: string): string[] {
+  return code(text.split("\n")).filter((line) => /^\s*(- )?(if|continue-on-error):/.test(line))
+}
+
 /** Backtick-quoted tokens of one line. */
 function backticked(line: string): string[] {
   return [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? "")
@@ -181,6 +203,15 @@ describe("CODEOWNERS routes every path, and the guarded baseline paths explicitl
 
   test.each(guardedPaths)("guarded path %s has an explicit rule", (guarded) => {
     expect(parseCodeowners().map((rule) => rule.pattern)).toContain(guarded)
+  })
+
+  test("the comment's claim that the default comes first and the explicit rules follow it holds", () => {
+    const text = readFileSync(codeownersPath, "utf8").replace(/\n# /g, " ")
+    expect(text).toContain("The last matching pattern wins, so the default comes first")
+    const patterns = parseCodeowners().map((rule) => rule.pattern)
+    expect(patterns[0]).toBe("*")
+    expect(patterns.slice(1)).not.toContain("*")
+    expect(patterns.length).toBeGreaterThan(1)
   })
 
   test("the comments say CODEOWNERS routes review requests and only blocks a merge when branch protection requires Code Owners review", () => {
@@ -248,8 +279,18 @@ describe("pull request template carries the verdict gate", () => {
     expect(mergeItem).not.toMatch(/declared verdict-marker registry/i)
   })
 
-  test.each(fillInLabels)("the Verdict gate has the fill-in label %s", (label) => {
-    expect(gate()).toContain(label)
+  test.each(fillInLabels)("the Verdict gate has the fill-in label %s as its own bullet", (label) => {
+    expect(gate().split("\n")).toContain(`- ${label}`)
+  })
+
+  test("the four fill-in bullets come after the checklist, in order", () => {
+    const lines = gate().split("\n")
+    const positions = fillInLabels.map((label) => lines.indexOf(`- ${label}`))
+    expect(positions.every((position) => position !== -1)).toBe(true)
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions)
+    const lastChecklist = lines.reduce((last, line, index) => (line.startsWith("- [ ] ") ? index : last), -1)
+    expect(lastChecklist).toBeGreaterThan(-1)
+    expect(positions[0]).toBeGreaterThan(lastChecklist)
   })
 
   test("does not invent a marker syntax", () => {
@@ -290,6 +331,26 @@ describe("README documents the repository controls without overstating them", ()
     const text = readmeSection()
     expect(text).toMatch(/verdict-marker approval from an authorized actor/i)
     expect(text).toMatch(/never green CI alone/i)
+  })
+
+  test("pins the README's own verdict gate wording", () => {
+    const text = readmeSection().replace(/\s+/g, " ")
+    expect(text).toContain("This is process policy: a merge needs a registered verdict-marker approval from an authorized actor plus green required checks, never green CI alone.")
+    expect(text).toContain("Any new commit voids prior verdicts.")
+    expect(text).toContain("The marker registry is declared by the repository owner, not by this repository.")
+    expect(text).toContain("Which of them are required is configured in branch protection settings; this list does not say.")
+    expect(text).not.toMatch(/technically enforced(?!, is configured)/i)
+  })
+
+  test("the README stays-draft sentence names all five judges and the current head", () => {
+    const text = readmeSection().replace(/\s+/g, " ")
+    const sentence = /A PR stays draft until [^.]*\./.exec(text)?.[0] ?? ""
+    expect(sentence).not.toBe("")
+    expect(sentence).toMatch(/all cover the current head/)
+    for (const judge of judges) {
+      expect(sentence).toMatch(new RegExp(`(?<![\\w-])${judge}(?![\\w-])`, "i"))
+    }
+    expect(sentence).toMatch(/judge verdicts/)
   })
 
   test("makes no exhaustive claim about what branch protection enforces", () => {
@@ -354,24 +415,39 @@ describe("the new test file is wired into the commands CI runs", () => {
     expect(testPath).toMatch(/\.test\.ts$/)
   })
 
-  test("the package.json test script is a bare bun test, which discovers every *.test.ts under the repository", () => {
-    expect(packageJson().scripts.test).toBe("bun test")
+  test("the package.json test script is exactly bun test, with nothing chained or appended", () => {
+    const script = packageJson().scripts.test ?? ""
+    expect(script).toMatch(/^bun test$/)
+    expect(script).not.toMatch(/\|\||;|&&|\|/)
   })
 
   test("no bunfig.toml narrows or excludes the tests bun discovers", () => {
     expect(existsSync(join(repoRoot, "bunfig.toml"))).toBe(false)
   })
 
-  test("the ci.yml test job runs bun test with no path filter", () => {
-    const ci = readFileSync(join(workflowDir, "ci.yml"), "utf8")
-    const jobBody = topLevelBlock(ci, "jobs").join("\n")
-    const start = jobBody.search(/^ {2}test:\s*$/m)
-    expect(start, "ci.yml has no test job").not.toBe(-1)
-    const rest = jobBody.slice(start + 1)
-    const next = rest.search(/^ {2}[A-Za-z0-9_-]+:\s*$/m)
-    const testJob = next === -1 ? rest : rest.slice(0, next)
-    const runs = testJob.split("\n").filter((line) => /^\s+run: /.test(line)).map((line) => line.trim())
-    expect(runs).toContain("run: bun test")
+  test.each([
+    ["ci.yml", "test"],
+    ["main-validation.yml", "validate"],
+  ])("%s runs bun test exactly, in a step with no if or continue-on-error", (file, jobId) => {
+    const workflow = readFileSync(join(workflowDir, file), "utf8")
+    const steps = stepBlocks(workflow, jobId).filter((step) => /^\s+run: bun test\b/m.test(step))
+    expect(steps, `${file} job ${jobId} must have exactly one bun test step`).toHaveLength(1)
+    const step = steps[0] ?? ""
+    const runLines = step.split("\n").filter((line) => /^\s+run:/.test(line))
+    expect(runLines.map((line) => line.trim())).toEqual(["run: bun test"])
+    expect(gatingLines(step)).toEqual([])
+  })
+
+  test("ci.yml gates neither the test job nor any of its steps", () => {
+    const workflow = readFileSync(join(workflowDir, "ci.yml"), "utf8")
+    expect(jobLines(workflow, "test").length).toBeGreaterThan(0)
+    expect(gatingLines(jobLines(workflow, "test").join("\n"))).toEqual([])
+  })
+
+  test("main-validation.yml's validate job has no continue-on-error and skips only release commits", () => {
+    const workflow = readFileSync(join(workflowDir, "main-validation.yml"), "utf8")
+    const gates = gatingLines(jobLines(workflow, "validate").join("\n")).map((line) => line.trim())
+    expect(gates).toEqual(["if: needs.skip-check.outputs.should_skip != 'true'"])
   })
 
   test("the test file is not excluded from typechecking", () => {
@@ -423,6 +499,10 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
 
   test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
     expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
+  })
+
+  test("no job or step has an if or a continue-on-error, so nothing can skip or soften the check", () => {
+    expect(gatingLines(topLevelBlock(readWorkflow(), "jobs").join("\n"))).toEqual([])
   })
 
   test("runs on a GitHub-hosted ubuntu-latest runner", () => {
@@ -513,6 +593,10 @@ describe("security workflow runs a pinned, digest-verified gitleaks full-history
 
   test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
     expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
+  })
+
+  test("no job or step has an if or a continue-on-error, so nothing can skip or soften the check", () => {
+    expect(gatingLines(topLevelBlock(readWorkflow(), "jobs").join("\n"))).toEqual([])
   })
 
   test("every uses: is pinned to the 40-hex checkout SHA", () => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] - 2026-12-06
+
+### Maintenance
+
+- add actionlint and a gitleaks scan, CODEOWNERS and a verdict-gate PR template (#19)
+
 ## [1.2.1] - 2026-11-29
 
 ## [1.2.0] - 2026-11-29

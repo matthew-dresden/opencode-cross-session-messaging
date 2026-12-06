@@ -4,7 +4,7 @@
 
 An [OpenCode](https://opencode.ai) **plugin** that lets multiple sessions on the same machine communicate with each other — regardless of whether they share the same daemon process. Any session can register its task summary to a shared registry, discover other active sessions, and send a **blocking question** to a target session, which automatically generates an AI reply.
 
-> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + **252 unit tests, 0 failures** + clean `tsc --noEmit`.
+> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + **242 unit tests, 0 failures** + clean `tsc --noEmit`.
 
 ## Why
 
@@ -164,7 +164,7 @@ After changing the config, **fully quit and reopen** OpenCode.
 ```bash
 bun install
 bun run typecheck    # tsc --noEmit
-bun test             # 252 tests / 21 files
+bun test             # 242 tests / 21 files
 ```
 
 ## Directory Structure
@@ -228,7 +228,11 @@ index.ts
 - **CODEOWNERS** (`.github/CODEOWNERS`): `@matthew-dresden` owns every path (`*`) and has explicit rules for these guarded paths: `.github/`, `ci/`, `scripts/`, `package.json`, `bun.lock`, `tsconfig.json`, and `.gitleaks.toml`. CODEOWNERS routes review requests to the owner (GitHub does not request a review from a pull request's own author). It blocks a merge only when "Require review from Code Owners" is enabled in branch protection, a setting configured outside this repository's files. A test (`src/repoControls.test.ts`) fails if an explicit rule names a path that no longer exists.
 - **Pull request template** (`.github/PULL_REQUEST_TEMPLATE.md`): the verdict gate. A PR stays draft until the code, test, doc, security, and changes-manifest judge verdicts all cover the current head. Any new commit voids prior verdicts. This is process policy: a merge needs a registered verdict-marker approval from an authorized actor plus green required checks, never green CI alone. The marker registry is declared by the repository owner, not by this repository. Which checks are required, and whether a verdict approval is technically enforced, is configured in the repository's branch protection settings, not by this repository's files.
 - **Secret scanning** (`.gitleaks.toml`, `.github/workflows/security.yml`): the gitleaks default rules plus a PEM private key rule, run over the full git history on every push and pull request with a release tarball pinned to a SHA-256 digest.
-- **Status checks this repository's workflows report**: `pr-title`, `lint`, `build`, `test`, `license-check`, `tarball-check`, and `version-immutability` (from `.github/workflows/ci.yml`; `version-immutability` is skipped for release-bot PRs), `enable-automerge` (from `.github/workflows/automerge.yml`), `gitleaks full-history scan` (from `.github/workflows/security.yml`), and `actionlint` (from `.github/workflows/actionlint.yml`, which runs on every pull request with no path filter so it always reports). This list does not say which of them are required; that is configured in branch protection settings.
+- **Status checks this repository's workflows report**: only checks defined in this repository's workflows that run on `pull_request`; workflows that run only on push to `main` or on `pull_request_target` are not listed. Some jobs are skipped by design (`version-immutability` is skipped for release-bot PRs), so the list does not promise every check runs on every pull request. Which of them are required is configured in branch protection settings; this list does not say.
+  - `.github/workflows/actionlint.yml`: `actionlint` (runs on every pull request with no path filter so it always reports)
+  - `.github/workflows/automerge.yml`: `enable-automerge`
+  - `.github/workflows/ci.yml`: `pr-title`, `lint`, `build`, `test`, `license-check`, `tarball-check`, `version-immutability`
+  - `.github/workflows/security.yml`: `gitleaks full-history scan`
 
 ## License
 

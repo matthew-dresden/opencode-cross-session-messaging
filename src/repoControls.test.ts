@@ -5,7 +5,7 @@
 // These are plain file assertions (no mocks): each test reads the real files in
 // the working tree, so deleting or weakening a control fails here.
 import { describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -34,20 +34,6 @@ const guardedPaths = [
 
 const fillInLabels = ["Head sha:", "CI run (exact head):", "Panel started:", "Judge session ids:"]
 const judges = ["code", "test", "doc", "security", "changes-manifest"]
-
-/** Every check name the workflows in this repository report on a pull request. */
-const reportedChecks = [
-  "pr-title",
-  "lint",
-  "build",
-  "test",
-  "license-check",
-  "tarball-check",
-  "version-immutability",
-  "enable-automerge",
-  "gitleaks full-history scan",
-  "actionlint",
-]
 
 /** SHA-256 of the pinned actionlint v1.7.12 linux_amd64 release tarball. */
 const actionlintSha256 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
@@ -126,6 +112,48 @@ function jobSteps(workflow: string): string[] {
 /** Every uncommented `uses:` line of a workflow. */
 function usesLines(workflow: string): string[] {
   return workflow.split("\n").filter((line) => /\buses:/.test(line) && !line.trim().startsWith("#"))
+}
+
+interface Job {
+  id: string
+  /** The name GitHub reports as the check: the job's `name:` if it has one, else its id. */
+  check: string
+}
+
+/** The jobs of a workflow, in file order. */
+function workflowJobs(workflow: string): Job[] {
+  const jobs: Job[] = []
+  for (const line of topLevelBlock(workflow, "jobs")) {
+    const id = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)?.[1]
+    if (id) {
+      jobs.push({ id, check: id })
+      continue
+    }
+    const name = /^ {4}name:\s*(.+?)\s*$/.exec(line)?.[1]
+    const current = jobs[jobs.length - 1]
+    if (name && current) current.check = name
+  }
+  return jobs
+}
+
+const workflowDir = join(repoRoot, ".github/workflows")
+
+/** Workflow files (repo-relative) that run on `pull_request`, with the checks their jobs report. */
+function pullRequestWorkflows(): Map<string, string[]> {
+  const found = new Map<string, string[]>()
+  for (const file of readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+    const text = readFileSync(join(workflowDir, file), "utf8")
+    const triggers = topLevelBlock(text, "on")
+    if (triggers.some((line) => /^ {2}pull_request:/.test(line))) {
+      found.set(`.github/workflows/${file}`, workflowJobs(text).map((job) => job.check))
+    }
+  }
+  return found
+}
+
+/** Backtick-quoted tokens of one line. */
+function backticked(line: string): string[] {
+  return [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? "")
 }
 
 describe("CODEOWNERS routes every path, and the guarded baseline paths explicitly, to the owner", () => {
@@ -280,8 +308,34 @@ describe("README documents the repository controls without overstating them", ()
     expect(text).not.toMatch(/this change (does not|doesn't) make/i)
   })
 
-  test.each(reportedChecks)("names the reported check %s", (check) => {
-    expect(readmeSection()).toContain(`\`${check}\``)
+  test("documents, per pull_request workflow file, exactly the checks its jobs report", () => {
+    const documented = readmeSection().split("\n")
+    const workflows = pullRequestWorkflows()
+    expect([...workflows.keys()]).toEqual([
+      ".github/workflows/actionlint.yml",
+      ".github/workflows/automerge.yml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/security.yml",
+    ])
+    for (const [file, checks] of workflows) {
+      const lines = documented.filter((line) => backticked(line).includes(file) && /^\s+- /.test(line))
+      expect(lines, `README must list ${file} on exactly one nested bullet`).toHaveLength(1)
+      const names = backticked(lines[0] ?? "").filter((token) => token !== file)
+      expect([...names].sort(), `checks listed for ${file}`).toEqual([...checks].sort())
+    }
+  })
+
+  test("covers the checks this change adds", () => {
+    const all = [...pullRequestWorkflows().values()].flat()
+    expect(all).toContain("actionlint")
+    expect(all).toContain("gitleaks full-history scan")
+  })
+
+  test("says the list covers only this repository's pull_request workflows and that some jobs are skipped by design", () => {
+    const text = readmeSection().replace(/\s+/g, " ")
+    expect(text).toContain("only checks defined in this repository's workflows that run on `pull_request`")
+    expect(text).toMatch(/some jobs are skipped by design/i)
+    expect(text).not.toMatch(/always runs?\b|every check always/i)
   })
 
   test("says which checks are required, and whether a verdict approval is technically enforced, is configured in branch protection settings", () => {
@@ -291,24 +345,39 @@ describe("README documents the repository controls without overstating them", ()
   })
 })
 
-describe("every reported check name exists in a workflow", () => {
-  const workflowDir = join(repoRoot, ".github/workflows")
-  const jobNames = () => {
-    const names = new Set<string>()
-    for (const file of ["ci.yml", "automerge.yml", "security.yml", "actionlint.yml"]) {
-      const text = readFileSync(join(workflowDir, file), "utf8")
-      for (const line of topLevelBlock(text, "jobs")) {
-        const job = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)
-        if (job?.[1]) names.add(job[1])
-        const explicit = /^ {4}name:\s*(.+?)\s*$/.exec(line)
-        if (explicit?.[1]) names.add(explicit[1])
-      }
-    }
-    return names
-  }
+describe("the new test file is wired into the commands CI runs", () => {
+  const packageJson = () => JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { scripts: Record<string, string> }
+  const testPath = "src/repoControls.test.ts"
 
-  test.each(reportedChecks)("%s is a job id or job name in ci.yml, automerge.yml, security.yml, or actionlint.yml", (check) => {
-    expect(jobNames().has(check), `no workflow job reports "${check}"`).toBe(true)
+  test("the test file exists at the path the README documents and matches bun's *.test.ts discovery pattern", () => {
+    expect(existsSync(join(repoRoot, testPath))).toBe(true)
+    expect(testPath).toMatch(/\.test\.ts$/)
+  })
+
+  test("the package.json test script is a bare bun test, which discovers every *.test.ts under the repository", () => {
+    expect(packageJson().scripts.test).toBe("bun test")
+  })
+
+  test("no bunfig.toml narrows or excludes the tests bun discovers", () => {
+    expect(existsSync(join(repoRoot, "bunfig.toml"))).toBe(false)
+  })
+
+  test("the ci.yml test job runs bun test with no path filter", () => {
+    const ci = readFileSync(join(workflowDir, "ci.yml"), "utf8")
+    const jobBody = topLevelBlock(ci, "jobs").join("\n")
+    const start = jobBody.search(/^ {2}test:\s*$/m)
+    expect(start, "ci.yml has no test job").not.toBe(-1)
+    const rest = jobBody.slice(start + 1)
+    const next = rest.search(/^ {2}[A-Za-z0-9_-]+:\s*$/m)
+    const testJob = next === -1 ? rest : rest.slice(0, next)
+    const runs = testJob.split("\n").filter((line) => /^\s+run: /.test(line)).map((line) => line.trim())
+    expect(runs).toContain("run: bun test")
+  })
+
+  test("the test file is not excluded from typechecking", () => {
+    const tsconfig = readFileSync(join(repoRoot, "tsconfig.json"), "utf8")
+    expect(tsconfig).toContain('"src/**/*"')
+    expect(tsconfig).not.toMatch(/"exclude":\s*\[[^\]]*src/)
   })
 })
 
@@ -350,6 +419,10 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
     const ids = jobLines.map((line) => /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)?.[1]).filter(Boolean)
     expect(ids).toEqual(["actionlint"])
     expect(jobLines.filter((line) => /^ {4}(name|if):/.test(line))).toHaveLength(0)
+  })
+
+  test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
+    expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
   })
 
   test("runs on a GitHub-hosted ubuntu-latest runner", () => {
@@ -436,6 +509,10 @@ describe("security workflow runs a pinned, digest-verified gitleaks full-history
     expect(jobLines.filter((line) => /^ {4}name:/.test(line))).toEqual(["    name: gitleaks full-history scan"])
     expect(jobLines.filter((line) => /^ {4}if:/.test(line))).toHaveLength(0)
     expect(jobLines.some((line) => /^ {4}runs-on: ubuntu-latest\s*$/.test(line))).toBe(true)
+  })
+
+  test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
+    expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
   })
 
   test("every uses: is pinned to the 40-hex checkout SHA", () => {

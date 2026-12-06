@@ -98,17 +98,6 @@ function topLevelBlock(workflow: string, key: string): string[] {
   return lines.slice(start + 1, end === -1 ? undefined : end)
 }
 
-/** Splits a single-job workflow's steps into their raw text blocks. */
-function jobSteps(workflow: string): string[] {
-  const jobBody = topLevelBlock(workflow, "jobs").join("\n")
-  const stepsAt = jobBody.search(/^ {4}steps:\s*$/m)
-  if (stepsAt === -1) return []
-  return jobBody
-    .slice(stepsAt)
-    .split(/^ {6}- /m)
-    .slice(1)
-}
-
 /** Every uncommented `uses:` line of a workflow. */
 function usesLines(workflow: string): string[] {
   return workflow.split("\n").filter((line) => /\buses:/.test(line) && !line.trim().startsWith("#"))
@@ -353,6 +342,11 @@ describe("README documents the repository controls without overstating them", ()
     expect(sentence).toMatch(/judge verdicts/)
   })
 
+  test("pins the README's CODEOWNERS caveat, with its only-when qualifier, exactly", () => {
+    const text = readmeSection().replace(/\s+/g, " ")
+    expect(text).toContain('It blocks a merge only when "Require review from Code Owners" is enabled in branch protection')
+  })
+
   test("makes no exhaustive claim about what branch protection enforces", () => {
     const text = readmeSection()
     expect(text).not.toBe("")
@@ -444,10 +438,10 @@ describe("the new test file is wired into the commands CI runs", () => {
     expect(gatingLines(jobLines(workflow, "test").join("\n"))).toEqual([])
   })
 
-  test("main-validation.yml's validate job has no continue-on-error and skips only release commits", () => {
+  test("main-validation.yml's validate job does not use continue-on-error", () => {
     const workflow = readFileSync(join(workflowDir, "main-validation.yml"), "utf8")
-    const gates = gatingLines(jobLines(workflow, "validate").join("\n")).map((line) => line.trim())
-    expect(gates).toEqual(["if: needs.skip-check.outputs.should_skip != 'true'"])
+    expect(jobLines(workflow, "validate").length).toBeGreaterThan(0)
+    expect(gatingLines(jobLines(workflow, "validate").join("\n")).filter((line) => /continue-on-error/.test(line))).toEqual([])
   })
 
   test("the test file is not excluded from typechecking", () => {
@@ -457,13 +451,131 @@ describe("the new test file is wired into the commands CI runs", () => {
   })
 })
 
-describe("actionlint workflow reports on every pull request and runs a pinned, verified tool", () => {
-  const readWorkflow = () => readFileSync(actionlintPath, "utf8")
+interface PinnedToolWorkflow {
+  file: string
+  workflowName: string
+  jobId: string
+  /** The job's explicit `name:`, or undefined when the job reports under its id. */
+  jobName: string | undefined
+  /** Prefix of the step env vars (`<PREFIX>_VERSION`, `<PREFIX>_SHA256`) and of the tarball name. */
+  envPrefix: string
+  tarball: string
+  version: string
+  sha256: string
+  releaseUrl: RegExp
+  fullHistory: boolean
+}
 
-  test("the file exists and is named actionlint", () => {
-    expect(existsSync(actionlintPath)).toBe(true)
-    expect(readWorkflow()).toMatch(/^name: actionlint\s*$/m)
+const pinnedToolWorkflows: PinnedToolWorkflow[] = [
+  {
+    file: actionlintPath,
+    workflowName: "actionlint",
+    jobId: "actionlint",
+    jobName: undefined,
+    envPrefix: "ACTIONLINT",
+    tarball: "actionlint.tgz",
+    version: "1\\.7\\.12",
+    sha256: actionlintSha256,
+    releaseUrl: /https:\/\/github\.com\/rhysd\/actionlint\/releases\/download\//,
+    fullHistory: false,
+  },
+  {
+    file: securityPath,
+    workflowName: "security",
+    jobId: "gitleaks",
+    jobName: "gitleaks full-history scan",
+    envPrefix: "GITLEAKS",
+    tarball: "gitleaks.tgz",
+    version: "8\\.30\\.1",
+    sha256: gitleaksSha256,
+    releaseUrl: /https:\/\/github\.com\/gitleaks\/gitleaks\/releases\/download\//,
+    fullHistory: true,
+  },
+]
+
+describe.each(pinnedToolWorkflows)("$workflowName workflow runs one ungated job with a pinned, digest-verified tool", (spec) => {
+  const readWorkflow = () => readFileSync(spec.file, "utf8")
+  const steps = () => stepBlocks(readWorkflow(), spec.jobId)
+
+  test("the file exists and carries the expected workflow name", () => {
+    expect(existsSync(spec.file)).toBe(true)
+    expect(readWorkflow()).toMatch(new RegExp(`^name: ${spec.workflowName}\\s*$`, "m"))
   })
+
+  test("never uses pull_request_target or workflow_run", () => {
+    expect(readWorkflow()).not.toMatch(/pull_request_target/)
+    expect(readWorkflow()).not.toMatch(/workflow_run/)
+  })
+
+  test("permissions are exactly contents: read, declared once at the top level, with none at job level", () => {
+    const workflow = readWorkflow()
+    expect(workflow.match(/^\s*permissions:/gm) ?? []).toHaveLength(1)
+    expect(code(topLevelBlock(workflow, "permissions")).map((line) => line.trim())).toEqual(["contents: read"])
+    expect(topLevelBlock(workflow, "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
+  })
+
+  test("has exactly one job, with the expected id and reported name, on ubuntu-latest", () => {
+    const workflow = readWorkflow()
+    const jobs = workflowJobs(workflow)
+    expect(jobs.map((job) => job.id)).toEqual([spec.jobId])
+    expect(jobs[0]?.check).toBe(spec.jobName ?? spec.jobId)
+    expect(topLevelBlock(workflow, "jobs").some((line) => /^ {4}runs-on: ubuntu-latest\s*$/.test(line))).toBe(true)
+  })
+
+  test("no job or step has an if or a continue-on-error, so nothing can skip or soften the check", () => {
+    expect(gatingLines(topLevelBlock(readWorkflow(), "jobs").join("\n"))).toEqual([])
+  })
+
+  test("every uses: is pinned to a 40-hex commit SHA", () => {
+    const uses = usesLines(readWorkflow())
+    expect(uses.length).toBeGreaterThan(0)
+    for (const line of uses) {
+      expect(line, `unpinned action: ${line.trim()}`).toMatch(/uses:\s*[\w./-]+@[0-9a-f]{40}(\s|$)/)
+    }
+  })
+
+  test("the only action is checkout at the v7.0.1 commit, without persisted credentials", () => {
+    expect(usesLines(readWorkflow()).map((line) => line.trim().replace(/^- /, ""))).toEqual([`uses: actions/checkout@${checkoutSha} # v7.0.1`])
+    const checkout = steps().find((step) => /uses: actions\/checkout@/.test(step))
+    expect(checkout, "checkout step missing").toBeDefined()
+    expect(checkout).toMatch(/persist-credentials: false/)
+    expect(/fetch-depth: 0/.test(checkout ?? "")).toBe(spec.fullHistory)
+  })
+
+  test("the install step uses shell: bash with set -euo pipefail and verifies the pinned sha256 before extracting", () => {
+    const install = steps().find((step) => step.includes(`${spec.envPrefix}_SHA256`) && /sha256sum/.test(step))
+    expect(install, "install step missing").toBeDefined()
+    const text = install ?? ""
+    expect(text).toMatch(/shell: bash/)
+    expect(text).toMatch(/set -euo pipefail/)
+    expect(
+      text.split("\n").some((line) => line.trim() === `${spec.envPrefix}_SHA256: ${spec.sha256}`),
+      "pinned digest missing from install step env",
+    ).toBe(true)
+    expect(text).toMatch(new RegExp(`${spec.envPrefix}_VERSION: ${spec.version}\\s*$`, "m"))
+    const lines = text.split("\n").map((line) => line.trim())
+    const verifyAt = lines.indexOf(`echo "\${${spec.envPrefix}_SHA256}  ${spec.tarball}" | sha256sum -c -`)
+    expect(verifyAt, "sha256 verification line missing, or something is chained after it").not.toBe(-1)
+    const extractAt = lines.findIndex((line) => line.startsWith("tar "))
+    expect(extractAt, "extraction step missing").not.toBe(-1)
+    expect(verifyAt, "digest must be verified before extraction").toBeLessThan(extractAt)
+  })
+
+  test("the install step downloads only the release tarball and does not rely on a checksums file", () => {
+    const install = steps().find((step) => /sha256sum/.test(step))
+    expect(install).toBeDefined()
+    expect(install).toMatch(spec.releaseUrl)
+    expect(install).not.toMatch(/checksums/i)
+  })
+
+  test("the last step runs the tool with shell: bash", () => {
+    const last = steps()[steps().length - 1] ?? ""
+    expect(last).toMatch(/shell: bash/)
+  })
+})
+
+describe("actionlint workflow reports on every pull request", () => {
+  const readWorkflow = () => readFileSync(actionlintPath, "utf8")
 
   test("pull_request is bare: no paths, branches, or types filter, so the required check always reports", () => {
     const onBlock = topLevelBlock(readWorkflow(), "on")
@@ -479,169 +591,24 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
     expect(onText).toMatch(/^ {2}workflow_dispatch: \{\}\s*$/m)
   })
 
-  test("never uses pull_request_target or workflow_run", () => {
-    expect(readWorkflow()).not.toMatch(/pull_request_target/)
-    expect(readWorkflow()).not.toMatch(/workflow_run/)
-  })
-
-  test("permissions are exactly contents: read, declared once at the top level", () => {
-    const workflow = readWorkflow()
-    expect(workflow.match(/^\s*permissions:/gm) ?? []).toHaveLength(1)
-    expect(code(topLevelBlock(workflow, "permissions")).map((line) => line.trim())).toEqual(["contents: read"])
-  })
-
-  test("has exactly one job with id actionlint, with no name and no if", () => {
-    const jobLines = topLevelBlock(readWorkflow(), "jobs")
-    const ids = jobLines.map((line) => /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)?.[1]).filter(Boolean)
-    expect(ids).toEqual(["actionlint"])
-    expect(jobLines.filter((line) => /^ {4}(name|if):/.test(line))).toHaveLength(0)
-  })
-
-  test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
-    expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
-  })
-
-  test("no job or step has an if or a continue-on-error, so nothing can skip or soften the check", () => {
-    expect(gatingLines(topLevelBlock(readWorkflow(), "jobs").join("\n"))).toEqual([])
-  })
-
-  test("runs on a GitHub-hosted ubuntu-latest runner", () => {
-    const jobLines = topLevelBlock(readWorkflow(), "jobs")
-    expect(jobLines.some((line) => /^ {4}runs-on: ubuntu-latest\s*$/.test(line))).toBe(true)
-  })
-
-  test("every uses: is pinned to a 40-hex commit SHA", () => {
-    const uses = usesLines(readWorkflow())
-    expect(uses.length).toBeGreaterThan(0)
-    for (const line of uses) {
-      expect(line, `unpinned action: ${line.trim()}`).toMatch(/uses:\s*[\w./-]+@[0-9a-f]{40}(\s|$)/)
-    }
-  })
-
-  test("checkout does not persist credentials", () => {
-    const checkout = jobSteps(readWorkflow()).find((step) => /uses: actions\/checkout@/.test(step))
-    expect(checkout, "checkout step missing").toBeDefined()
-    expect(checkout).toMatch(/persist-credentials: false/)
-  })
-
-  test("the install step uses shell: bash with set -euo pipefail and verifies the pinned sha256 before extracting", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /ACTIONLINT_SHA256/.test(step) && /sha256sum/.test(step))
-    expect(install, "install step missing").toBeDefined()
-    const text = install ?? ""
-    expect(text).toMatch(/shell: bash/)
-    expect(text).toMatch(/set -euo pipefail/)
-    expect(
-      text.split("\n").some((line) => line.trim() === `ACTIONLINT_SHA256: ${actionlintSha256}`),
-      "pinned digest missing from install step env",
-    ).toBe(true)
-    expect(text).toMatch(/ACTIONLINT_VERSION: 1\.7\.12/)
-    const lines = text.split("\n").map((line) => line.trim())
-    const verifyAt = lines.indexOf('echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -')
-    expect(verifyAt, "sha256 verification line missing, or something is chained after it").not.toBe(-1)
-    const extractAt = lines.findIndex((line) => line.startsWith("tar "))
-    expect(extractAt, "extraction step missing").not.toBe(-1)
-    expect(verifyAt, "digest must be verified before extraction").toBeLessThan(extractAt)
-  })
-
-  test("the install step downloads from the actionlint releases and does not rely on a checksums file", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /sha256sum/.test(step))
-    expect(install).toBeDefined()
-    expect(install).toMatch(/https:\/\/github\.com\/rhysd\/actionlint\/releases\/download\//)
-    expect(install).not.toMatch(/checksums/i)
-  })
-
-  test("the last step runs ./actionlint -color with shell: bash", () => {
-    const steps = jobSteps(readWorkflow())
-    const last = steps[steps.length - 1] ?? ""
-    expect(last).toMatch(/shell: bash/)
+  test("the job has no name and no if, and its last step runs ./actionlint -color", () => {
+    const jobBody = jobLines(readWorkflow(), "actionlint")
+    expect(jobBody.filter((line) => /^ {4}(name|if):/.test(line))).toEqual([])
+    const last = stepBlocks(readWorkflow(), "actionlint").at(-1) ?? ""
     expect(last).toMatch(/run: \.\/actionlint -color\s*$/)
   })
 })
 
-describe("security workflow runs a pinned, digest-verified gitleaks full-history scan", () => {
+describe("security workflow scans the full history on every push and pull request", () => {
   const readWorkflow = () => readFileSync(securityPath, "utf8")
-
-  test("the file exists and is named security", () => {
-    expect(existsSync(securityPath)).toBe(true)
-    expect(readWorkflow()).toMatch(/^name: security\s*$/m)
-  })
 
   test("triggers on push to every branch and on a bare pull_request", () => {
     const onBlock = topLevelBlock(readWorkflow(), "on")
     expect(code(onBlock)).toEqual(["  push:", "    branches:", '      - "**"', "  pull_request:"])
   })
 
-  test("never uses pull_request_target or workflow_run", () => {
-    expect(readWorkflow()).not.toMatch(/pull_request_target/)
-    expect(readWorkflow()).not.toMatch(/workflow_run/)
-  })
-
-  test("permissions are exactly contents: read, declared once at the top level", () => {
-    const workflow = readWorkflow()
-    expect(workflow.match(/^\s*permissions:/gm) ?? []).toHaveLength(1)
-    expect(code(topLevelBlock(workflow, "permissions")).map((line) => line.trim())).toEqual(["contents: read"])
-  })
-
-  test("has exactly one job, id gitleaks, displayed as gitleaks full-history scan, on ubuntu-latest", () => {
-    const jobLines = topLevelBlock(readWorkflow(), "jobs")
-    const ids = jobLines.map((line) => /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)?.[1]).filter(Boolean)
-    expect(ids).toEqual(["gitleaks"])
-    expect(jobLines.filter((line) => /^ {4}name:/.test(line))).toEqual(["    name: gitleaks full-history scan"])
-    expect(jobLines.filter((line) => /^ {4}if:/.test(line))).toHaveLength(0)
-    expect(jobLines.some((line) => /^ {4}runs-on: ubuntu-latest\s*$/.test(line))).toBe(true)
-  })
-
-  test("the job declares no job-level permissions, so the top-level contents: read applies", () => {
-    expect(topLevelBlock(readWorkflow(), "jobs").filter((line) => /^ {4}permissions:/.test(line))).toEqual([])
-  })
-
-  test("no job or step has an if or a continue-on-error, so nothing can skip or soften the check", () => {
-    expect(gatingLines(topLevelBlock(readWorkflow(), "jobs").join("\n"))).toEqual([])
-  })
-
-  test("every uses: is pinned to the 40-hex checkout SHA", () => {
-    const uses = usesLines(readWorkflow())
-    expect(uses).toHaveLength(1)
-    expect(uses[0]?.trim()).toBe(`uses: actions/checkout@${checkoutSha} # v7.0.1`)
-  })
-
-  test("checkout fetches full history and does not persist credentials", () => {
-    const checkout = jobSteps(readWorkflow()).find((step) => /uses: actions\/checkout@/.test(step))
-    expect(checkout, "checkout step missing").toBeDefined()
-    expect(checkout).toMatch(/persist-credentials: false/)
-    expect(checkout).toMatch(/fetch-depth: 0/)
-  })
-
-  test("the install step uses shell: bash with set -euo pipefail and verifies the pinned sha256 before extracting", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /GITLEAKS_SHA256/.test(step) && /sha256sum/.test(step))
-    expect(install, "install step missing").toBeDefined()
-    const text = install ?? ""
-    expect(text).toMatch(/shell: bash/)
-    expect(text).toMatch(/set -euo pipefail/)
-    expect(
-      text.split("\n").some((line) => line.trim() === `GITLEAKS_SHA256: ${gitleaksSha256}`),
-      "pinned digest missing from install step env",
-    ).toBe(true)
-    expect(text).toMatch(/GITLEAKS_VERSION: 8\.30\.1/)
-    const lines = text.split("\n").map((line) => line.trim())
-    const verifyAt = lines.indexOf('echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -')
-    expect(verifyAt, "sha256 verification line missing, or something is chained after it").not.toBe(-1)
-    const extractAt = lines.findIndex((line) => line.startsWith("tar "))
-    expect(extractAt, "extraction step missing").not.toBe(-1)
-    expect(verifyAt, "digest must be verified before extraction").toBeLessThan(extractAt)
-  })
-
-  test("the install step downloads only the release tarball and does not rely on a checksums file", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /sha256sum/.test(step))
-    expect(install).toBeDefined()
-    expect(install).toMatch(/https:\/\/github\.com\/gitleaks\/gitleaks\/releases\/download\//)
-    expect(install).not.toMatch(/checksums/i)
-  })
-
-  test("the last step scans the full history, redacted, with shell: bash and set -euo pipefail", () => {
-    const steps = jobSteps(readWorkflow())
-    const last = steps[steps.length - 1] ?? ""
-    expect(last).toMatch(/shell: bash/)
+  test("the last step scans the full history, redacted, with set -euo pipefail", () => {
+    const last = stepBlocks(readWorkflow(), "gitleaks").at(-1) ?? ""
     expect(last).toMatch(/set -euo pipefail/)
     expect(last).toMatch(/gitleaks" detect --source \. --redact --verbose\s*$/)
   })

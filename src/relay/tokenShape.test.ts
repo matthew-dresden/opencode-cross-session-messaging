@@ -142,3 +142,91 @@ describe("every token load path refuses a malformed token and names its source",
     expect(resolveRelayToken({})).toBe(token)
   })
 })
+
+/**
+ * What is enforced per source, pinned (README "Security Model" documents the
+ * same table): surrounding whitespace is trimmed from the env vars, `--token`
+ * and the token file, and a source that is empty after trimming counts as
+ * unset; the `connect_relay` argument, the config-file token and the
+ * `writeRelayUrl` argument are validated exactly as given.
+ */
+describe("per-source trimming", () => {
+  const padded = (token: string): string => `  ${token}\n\t `
+
+  function writeConfigToken(raw: unknown): void {
+    mkdirSync(getStateDir(), { recursive: true })
+    writeFileSync(join(getStateDir(), "cross-session-relay.json"), JSON.stringify({ token: raw }))
+  }
+
+  describe("trimmed sources", () => {
+    for (const env of ["CROSS_SESSION_RELAY_TOKEN", "RELAY_TOKEN"] as const) {
+      test(`getRelayToken trims ${env} and treats an empty or whitespace-only value as unset`, () => {
+        const token = makeSecret(120)
+        process.env[env] = padded(token)
+        expect(getRelayToken()).toBe(token)
+        for (const blank of ["", "   ", "\n", " \t\r\n "]) {
+          process.env[env] = blank
+          expect(getRelayToken()).toBeNull()
+        }
+      })
+    }
+
+    test("an empty CROSS_SESSION_RELAY_TOKEN falls through to RELAY_TOKEN", () => {
+      const token = makeSecret(121)
+      process.env.CROSS_SESSION_RELAY_TOKEN = "  "
+      process.env.RELAY_TOKEN = token
+      expect(getRelayToken()).toBe(token)
+    })
+
+    test("resolveRelayToken trims RELAY_TOKEN and falls through when it is blank", () => {
+      const token = makeSecret(122)
+      process.env.RELAY_TOKEN = padded(token)
+      expect(resolveRelayToken({})).toBe(token)
+      process.env.RELAY_TOKEN = "  \n"
+      const generated = resolveRelayToken({})
+      expect(generated).not.toBe("")
+      expect(generated).not.toContain(" ")
+    })
+
+    test("resolveRelayToken trims --token, and a blank --token falls through to RELAY_TOKEN", () => {
+      const token = makeSecret(123)
+      expect(resolveRelayToken({ token: padded(token) })).toBe(token)
+      const fromEnv = makeSecret(124)
+      process.env.RELAY_TOKEN = fromEnv
+      expect(resolveRelayToken({ token: " \n " })).toBe(fromEnv)
+    })
+
+    test("resolveRelayToken trims the token file and a blank file falls through to a generated token", () => {
+      const token = makeSecret(125)
+      mkdirSync(getStateDir(), { recursive: true })
+      writeFileSync(relayTokenPath(), padded(token))
+      expect(resolveRelayToken({})).toBe(token)
+      writeFileSync(relayTokenPath(), " \n")
+      expect(resolveRelayToken({})).not.toBe(token)
+    })
+  })
+
+  describe("untrimmed sources", () => {
+    test("the config-file token is validated as stored: a trailing newline or leading space is refused, never trimmed", () => {
+      const token = makeSecret(126)
+      writeConfigToken(`${token}\n`)
+      expect(refusalOf(() => getRelayToken()).reason).toBe("control-character")
+      writeConfigToken(` ${token}`)
+      expect(refusalOf(() => getRelayToken()).reason).toBe("whitespace")
+    })
+
+    test("an empty config-file token is unset; a whitespace-only one is refused", () => {
+      writeConfigToken("")
+      expect(getRelayToken()).toBeNull()
+      writeConfigToken("   ")
+      expect(refusalOf(() => getRelayToken()).reason).toBe("whitespace")
+    })
+
+    test("adoptRelayToken (the persistence and argument path) never trims", () => {
+      const token = makeSecret(127)
+      expect(refusalOf(() => adoptRelayToken(` ${token}`, "arg")).reason).toBe("whitespace")
+      expect(refusalOf(() => adoptRelayToken(`${token}\n`, "arg")).reason).toBe("control-character")
+      expect(refusalOf(() => adoptRelayToken("", "arg")).reason).toBe("too-short")
+    })
+  })
+})

@@ -76,14 +76,26 @@ Session A (Daemon 1)                    Session B (Daemon 2)
 
 中继路径（唯一离开本机的面）强制执行以下控制。本地文件 IPC 留在用户自己的状态目录内；其 registry、请求/响应、relay-config 与 token 文件均为属主只读（0600）。例外是抑制文件（`cross-session-suppressed.json`），为既有代码的明文 0644。
 
-- **共享 token 认证**：relay 服务器在每一个数据面（`/api/*`、`/stats`、`/ws`）都要求共享 token。客户端以 `Authorization: Bearer <token>` 发送；在无法携带 header 的场合（dashboard WebSocket）用 `?token=<token>`。token 值永不写日志。两侧的解析顺序：
+- **共享 token 认证**：relay 服务器在每一个数据面（`/api/*`、`/stats`、`/ws`）都要求共享 token。客户端以 `Authorization: Bearer <token>` 发送；在无法携带 header 的场合（dashboard WebSocket）用 `?token=<token>`。完整的 token 值永不写日志（唯一的披露是下文“掩码”所述的尾部掩码）。两侧的解析顺序：
   - server：`--token`，其次 `RELAY_TOKEN`，再次状态目录里 0600 的 token 文件 `cross-session-relay-token`，最后生成并持久化一个到该文件。
   - client：`connect_relay` 的 token 参数，其次 `CROSS_SESSION_RELAY_TOKEN`，再次 `RELAY_TOKEN`，最后上次 connect 写入 `cross-session-relay.json` 的 token。客户端从不生成 token。
   生成的 token 为 256 位；操作者提供的 token 应当强度相当，且 env / token 文件通道优于会暴露在本地进程列表里的 `--token`。
-- **token 内容在唯一的收口点被清除**（`src/redact.ts`）：每个 relay token，无论来自哪个来源（`connect_relay` 参数、两个环境变量、配置文件、`--token`、token 文件），都会在校验之前先登记到清除器，因此即使被拒绝的值也在覆盖范围内。插件构造的每条错误消息（`ScrubbedError`）、每个日志字段与日志行（插件日志、relay 服务器日志、relay CLI 输出）、每个工具输出字符串（V1 与 V2，包括回复）以及 relay 服务器自己的错误响应，都在此清除：已登记的 token 在消息、堆栈、`cause` 链、序列化后的错误和日志行中被替换为 `[REDACTED]`，任何 `Bearer <token>` 即使从未登记也会被清除。这很重要，因为在 Node 22 上 `Headers.set` 与 `fetch` 抛出的错误消息会包含格式错误的 header 值（Bun 则不会）；relay 传输层的宿主错误在其唯一的网络边界（`src/transport/relayFetch.ts`）被替换为已清除的副本。保证范围是“已登记的 token 与 Bearer token”，而非“任何看起来像密钥的文本”。无法脱敏的日志行会写成 `[fields dropped: redaction failed]`，绝不会用原始对象代替。
-  - **格式错误的 token 在加载时整体拒绝**，抛出带类型的 `InvalidRelayTokenError`，消息只点名来源（例如 `RELAY_TOKEN env`、`config file <path> (field "token")`、`connect_relay token argument`、`--token option`）与原因类别，绝不包含值；不会做裁剪、丢弃或默认回退（token 文件两端的空白仍按原有行为裁剪）。token 必须是可见 ASCII（`0x21`-`0x7E`），长度至少 `MIN_SECRET_CHARS`（8）、至多 `MAX_RELAY_TOKEN_CHARS`（512）。原因类别按优先级为：`too-long`；`control-character`（低于 `0x20` 或 `0x7f`：NUL、CR、LF、TAB、DEL）；`whitespace`（空格）；`non-ascii`；`too-short`（清除器忽略更短的值，因此这样的 token 被拒绝，而不是留下无法清除的值）；`registry-full`（见下）。插件初始化、`connect_relay` 工具、relay 服务器启动与配置持久化都应用该规则；运行期间配置里出现格式错误的 token 时只记录一次（`plugin:poller:relay-token-refused`），当前传输保持不变。8-15 个字符的 token 仍被接受，并保留原有的弱 token 警告。
+- **token 内容在唯一的收口点被清除**（`src/redact.ts`）：每个 relay token，无论来自哪个来源（`connect_relay` 参数、两个环境变量、配置文件、`--token`、token 文件），都会在校验之前先登记到清除器，因此即使被拒绝的值也在覆盖范围内。插件构造的每条错误消息（`ScrubbedError`）、每个日志字段与日志行（插件日志、relay 服务器日志、relay CLI 输出）、每个工具输出字符串（V1 与 V2，包括回复）以及 relay 服务器自己的错误响应，都在此清除：已登记的 token 在消息、堆栈、`cause` 链、序列化后的错误和日志行中被替换为 `[REDACTED]`，作为兜底，`Bearer`（不分大小写）后接空白，再接至少 `MIN_SECRET_CHARS`（8）个字符的连续串（其中不含空白、`"`、`'`、`<`、`>`、`,`、`;`），即使该 token 从未登记也会被清除。这很重要，因为在 Node 22 上 `Headers.set` 与 `fetch` 抛出的错误消息会包含格式错误的 header 值（Bun 则不会）；relay 传输层的宿主错误在其唯一的网络边界（`src/transport/relayFetch.ts`）被替换为已清除的副本。保证范围是“已登记的 token 与 Bearer token”，而非“任何看起来像密钥的文本”。无法脱敏的日志行会写成 `[fields dropped: redaction failed]`，绝不会用原始对象代替。
+  - **格式错误的 token 在加载时整体拒绝**，抛出带类型的 `InvalidRelayTokenError`，消息只点名来源（例如 `RELAY_TOKEN env`、`config file <path> (field "token")`、`connect_relay token argument`、`--token option`）与原因类别，绝不包含值；被拒绝的 token 不会被丢弃、被默认值替代，也不会被后面的来源顶替。唯一的规范化是部分来源一直以来就有的两端空白裁剪（见下表）。token 必须是可见 ASCII（`0x21`-`0x7E`），长度至少 `MIN_SECRET_CHARS`（8）、至多 `MAX_RELAY_TOKEN_CHARS`（512）。原因类别按检查顺序为：`registry-full`（最先检查，因为 token 在检查形状之前就已登记；长于整个登记表预算的值同样按此报告）；`too-long`；`control-character`（低于 `0x20` 或 `0x7f`：NUL、CR、LF、TAB、DEL）；`whitespace`（空格）；`non-ascii`；`too-short`（清除器忽略更短的值，因此这样的 token 被拒绝，而不是留下无法清除的值）。插件初始化、`connect_relay` 工具、relay 服务器启动与配置持久化都应用该规则。插件初始化即使没有保存 relay URL 也会读取生效的 token，因此环境变量或配置文件里的 token 格式错误时，插件初始化会以带类型的 `InvalidRelayTokenError` 失败而不是启动；运行期间配置里出现格式错误的 token 时只记录一次（`plugin:poller:relay-token-refused`），当前传输保持不变。8-15 个字符的 token 仍被接受，并保留原有的弱 token 警告。
+
+    各来源的实际规则：
+
+    | 来源 | 两端空白 | 空值 |
+    |---|---|---|
+    | `--token`（server） | 裁剪 | 裁剪后视为未设置：改用下一个来源 |
+    | `RELAY_TOKEN` 环境变量（server 与 client） | 裁剪 | 裁剪后视为未设置：改用下一个来源 |
+    | `CROSS_SESSION_RELAY_TOKEN` 环境变量（client） | 裁剪 | 裁剪后视为未设置：改用下一个来源 |
+    | token 文件 `cross-session-relay-token`（server） | 裁剪 | 裁剪后视为未设置：生成一个 token |
+    | `connect_relay` 的 token 参数 | 从不裁剪：被拒绝（`whitespace` 或 `control-character`） | V1 工具把 `""` 拒绝为 `too-short`；V2 定义会丢弃空字符串，因此视为未提供 |
+    | `cross-session-relay.json` 中的 `token`（client） | 从不裁剪：被拒绝 | `""` 视为未设置；仅含空白的值被拒绝为 `whitespace` |
+    | `writeRelayUrl` 的 token 参数与 `RelayTransport` 构造函数 | 从不裁剪：被拒绝 | `""` 被拒绝为 `too-short` |
   - **有界登记表，失败即关闭**：最多 `MAX_REGISTRY_ENTRIES`（4096）个字符串和 `MAX_REGISTRY_CHARS`（1048576）个字符，每个密钥最多 `MAX_SEGMENTS_PER_SECRET`（16）个分段。它从不淘汰条目（被淘汰的密钥会重新变得可泄露）：超出上限的登记整体被拒绝，原因为 `registry-full`；重启宿主即可清空。
-  - **掩码**：唯一允许展示密钥一部分的代码是 `maskSecret`。短于 `MASK_MIN_LENGTH`（16）个字符的密钥显示 `****`；更长的显示 `****...` 加最后 `MASK_VISIBLE_CHARS`（4）个字符（按 Unicode 码点），绝不显示开头字符。目前 token 尾部只出现在 `relay:transport:init` 日志行的 `tokenHint` 字段。所有常量都在 `src/constants.ts`。
+  - **掩码**：唯一允许展示密钥一部分的代码是 `maskSecret`。短于 `MASK_MIN_LENGTH`（16）个字符的密钥显示 `****`；恰好 16 个字符或更长的显示 `****...` 加最后 `MASK_VISIBLE_CHARS`（4）个字符（按 Unicode 码点），绝不显示开头字符。目前 token 尾部只出现在 `relay:transport:init` 日志行的 `tokenHint` 字段：不足 16 个字符的 token 为 `****`，16 个字符及以上为 `****...` 加最后 4 个字符。所有常量都在 `src/constants.ts`。
 - **默认回环绑定**：除非操作者显式传 `--host`，relay 绑定 `127.0.0.1`；绑定更宽的接口是操作者的明确决定。
 - **主机 allowlist**：`connect_relay` 只接受 host 在 relay 配置文件（`cross-session-relay.json`）的 `allowedRelayHosts` 白名单里的 relay URL。空白名单拒绝一切 connect。拒绝时点名违规 host 与配置路径，方便操作者修复。白名单不可通过任何工具写入：调用方的模型永远无法自行放宽自己的 relay 权限。
 - **https 强制**：明文 `http` 仅接受回环/localhost relay（本地开发例外）；其余 relay URL 必须使用 https。插件初始化与配置轮询器执行同一策略。

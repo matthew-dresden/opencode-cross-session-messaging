@@ -157,11 +157,6 @@ export function registerSecret(value: string, options?: RegisterOptions): void {
   registry.register(value, options)
 }
 
-/** The number of strings in the process-wide registry. */
-export function registeredSecretCount(): number {
-  return registry.size
-}
-
 function textOf(value: unknown): string {
   if (typeof value === "string") return value
   try {

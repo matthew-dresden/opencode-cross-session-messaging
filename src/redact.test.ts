@@ -4,6 +4,7 @@ import {
   MASK_VISIBLE_CHARS,
   MAX_REGISTRY_CHARS,
   MAX_REGISTRY_ENTRIES,
+  MAX_RELAY_TOKEN_CHARS,
   MAX_SEGMENTS_PER_SECRET,
   MIN_SECRET_CHARS,
 } from "./constants.ts"
@@ -14,7 +15,6 @@ import {
   redactValue,
   REDACTED,
   registerSecret,
-  registeredSecretCount,
   scrub,
   scrubError,
   ScrubbedError,
@@ -180,12 +180,82 @@ describe("SecretRegistry bounds", () => {
     expect(() => registry.register("b".repeat(30))).toThrow(SecretRegistryFullError)
     expect(registry.size).toBe(1)
   })
+})
 
-  test("the process-wide registry is bounded by the documented constants", () => {
-    const before = registeredSecretCount()
-    registerSecret(makeSecret(7))
-    expect(registeredSecretCount()).toBeGreaterThanOrEqual(before)
-    expect(registeredSecretCount()).toBeLessThanOrEqual(MAX_REGISTRY_ENTRIES)
+/** A distinct plain-ASCII secret of exactly `length` characters (one registry entry: no separators, no escapes). */
+function plainSecret(index: number, length: number): string {
+  return `s${String(index).padStart(6, "0")}`.padEnd(length, "x")
+}
+
+describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
+  test("the bounds are the documented literals", () => {
+    expect(MAX_REGISTRY_ENTRIES).toBe(4096)
+    expect(MAX_REGISTRY_CHARS).toBe(1_048_576)
+    expect(MAX_SEGMENTS_PER_SECRET).toBe(16)
+    expect(MIN_SECRET_CHARS).toBe(8)
+    expect(MAX_RELAY_TOKEN_CHARS).toBe(512)
+    expect(MASK_MIN_LENGTH).toBe(16)
+    expect(MASK_VISIBLE_CHARS).toBe(4)
+  })
+
+  test("accepts exactly MAX_REGISTRY_ENTRIES entries and refuses the next with the typed error", () => {
+    const registry = new SecretRegistry()
+    for (let i = 0; i < MAX_REGISTRY_ENTRIES; i += 1) registry.register(plainSecret(i, MIN_SECRET_CHARS))
+    expect(registry.size).toBe(MAX_REGISTRY_ENTRIES)
+    const refused = plainSecret(MAX_REGISTRY_ENTRIES, MIN_SECRET_CHARS)
+    expect(() => registry.register(refused)).toThrow(SecretRegistryFullError)
+    expect(registry.size).toBe(MAX_REGISTRY_ENTRIES)
+    // Nothing is evicted: the first and the last accepted entries are still scrubbed, the refused one is not registered.
+    expect(registry.scrub(`a ${plainSecret(0, MIN_SECRET_CHARS)} b ${plainSecret(MAX_REGISTRY_ENTRIES - 1, MIN_SECRET_CHARS)}`)).toBe(`a ${REDACTED} b ${REDACTED}`)
+    expect(registry.scrub(refused)).toContain(refused)
+    // Re-registering a member needs no room, so it is not refused.
+    expect(() => {
+      registry.register(plainSecret(5, MIN_SECRET_CHARS))
+    }).not.toThrow()
+  })
+
+  test("accepts up to exactly MAX_REGISTRY_CHARS characters (exact fit) and refuses the next character budget overrun", () => {
+    const registry = new SecretRegistry()
+    const block = 1024
+    const blocks = Math.floor((MAX_REGISTRY_CHARS - MIN_SECRET_CHARS) / block)
+    let used = 0
+    for (let i = 0; i < blocks; i += 1) {
+      registry.register(plainSecret(i, block))
+      used += block
+    }
+    const remainder = MAX_REGISTRY_CHARS - MIN_SECRET_CHARS - used
+    registry.register(plainSecret(blocks, Math.max(remainder, MIN_SECRET_CHARS)))
+    used += Math.max(remainder, MIN_SECRET_CHARS)
+    expect(used).toBe(MAX_REGISTRY_CHARS - MIN_SECRET_CHARS)
+    // Exactly MIN_SECRET_CHARS left: an exact-fit secret is accepted ...
+    registry.register(plainSecret(blocks + 1, MIN_SECRET_CHARS))
+    const size = registry.size
+    // ... and the budget is now spent: the next secret is refused whole.
+    expect(() => registry.register(plainSecret(blocks + 2, MIN_SECRET_CHARS))).toThrow(SecretRegistryFullError)
+    expect(registry.size).toBe(size)
+  })
+
+  test("a single value of exactly MAX_REGISTRY_CHARS fits; one character more is refused before anything is derived from it", () => {
+    const fits = new SecretRegistry()
+    fits.register("a".repeat(MAX_REGISTRY_CHARS))
+    expect(fits.size).toBe(1)
+    const over = new SecretRegistry()
+    expect(() => over.register("a".repeat(MAX_REGISTRY_CHARS + 1))).toThrow(SecretRegistryFullError)
+    expect(over.size).toBe(0)
+  })
+
+  test("the typed refusal names the documented limits and no secret text", () => {
+    const registry = new SecretRegistry({ maxEntries: 1, maxChars: MAX_REGISTRY_CHARS })
+    registry.register(makeSecret(20))
+    const refused = makeSecret(21)
+    let message = ""
+    try {
+      registry.register(refused)
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain("1 entries")
+    assertNoSecret("registry-full message", refused, message)
   })
 })
 

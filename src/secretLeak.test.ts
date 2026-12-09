@@ -35,6 +35,7 @@ import { buildV2Tools } from "./v2Tools.ts"
 import {
   assertNoSecret,
   errorArtifacts,
+  LEAD,
   MALFORMED_VARIANTS,
   makeSecret,
   nodeHeadersError,
@@ -325,6 +326,49 @@ describe("transport: every error path scrubs a well-formed token echoed by the h
     } finally {
       void transport.dispose()
     }
+  })
+})
+
+describe("the transport-init tokenHint boundary", () => {
+  /** A fabricated token of exactly `length` characters with a distinctive head and tail. */
+  function tokenOfLength(length: number, seed: string): string {
+    const head = `${LEAD}${seed}`
+    const tail = "W7q2"
+    return `${head}${"m".repeat(length - head.length - tail.length)}${tail}`
+  }
+
+  function hintFor(token: string): string {
+    const before = logDelta().length
+    const transport = new RelayTransport("http://127.0.0.1:7351", token)
+    void transport.dispose()
+    const line = logDelta().slice(before).split("\n").find((l) => l.includes("relay:transport:init"))
+    expect(line).toBeDefined()
+    const match = /"tokenHint":"([^"]*)"/.exec(line ?? "")
+    expect(match).not.toBeNull()
+    return match![1]!
+  }
+
+  test("a token below MASK_MIN_LENGTH shows nothing but the placeholder", () => {
+    for (const length of [10, 15]) {
+      const token = tokenOfLength(length, `a${length}`)
+      expect(token).toHaveLength(length)
+      const hint = hintFor(token)
+      expect(hint).toBe("****")
+      assertNoSecret(`${length}-char token log`, token, logDelta().split("\n").filter((l) => l.includes(token.slice(0, 6))).join("\n"))
+    }
+  })
+
+  test("a token of exactly MASK_MIN_LENGTH (16) shows the last MASK_VISIBLE_CHARS (4) characters only", () => {
+    const token = tokenOfLength(16, "b16")
+    expect(token).toHaveLength(16)
+    expect(hintFor(token)).toBe("****...W7q2")
+  })
+
+  test("a longer token shows the same last four characters and no leading character", () => {
+    const token = tokenOfLength(64, "c64")
+    const hint = hintFor(token)
+    expect(hint).toBe("****...W7q2")
+    expect(hint.includes(LEAD)).toBe(false)
   })
 })
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { DelegatingTransport } from "../transport/delegating.ts"
 import type { ITransport } from "../transport/interface.ts"
 import {
@@ -125,6 +125,56 @@ describe("connectRelay allowlist gate", () => {
     const { deps, switched } = stubDeps()
     const result = await connectRelayCore(deps, "not a url")
     expect(result.title).toBe("refused")
+    expect(switched).toHaveLength(0)
+  })
+})
+
+describe("connectRelay validates an explicit token exactly as given", () => {
+  test("an explicit empty token is refused as too-short (it is not treated as omitted)", async () => {
+    await setAllowedRelayHosts(["relay.example.test:7351"])
+    const { deps, switched } = stubDeps()
+    const result = await connectRelayCore(deps, "https://relay.example.test:7351", "")
+    expect(result.title).toBe("refused")
+    expect(result.output).toContain("connect_relay token argument")
+    expect(result.output).toContain("too-short")
+    expect(switched).toHaveLength(0)
+    expect(getRelayToken()).toBeNull()
+  })
+
+  test("surrounding whitespace is refused, never trimmed", async () => {
+    await setAllowedRelayHosts(["relay.example.test:7351"])
+    for (const [token, reason] of [
+      [" valid-token-0123456789", "whitespace"],
+      ["valid-token-0123456789\n", "control-character"],
+    ] as const) {
+      const { deps, switched } = stubDeps()
+      const result = await connectRelayCore(deps, "https://relay.example.test:7351", token)
+      expect(result.title).toBe("refused")
+      expect(result.output).toContain(reason)
+      expect(switched).toHaveLength(0)
+    }
+    expect(getRelayToken()).toBeNull()
+  })
+
+  test("a stored empty token is unset: connect without a token argument reuses nothing and still connects", async () => {
+    await setAllowedRelayHosts(["relay.example.test:7351"])
+    mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
+    writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: "", allowedRelayHosts: ["relay.example.test:7351"] }))
+    const { deps } = stubDeps()
+    const result = await connectRelayCore(deps, "https://relay.example.test:7351")
+    expect(result.title).toBe("connected")
+    expect(getRelayToken()).toBeNull()
+  })
+
+  test("a stored whitespace-only token is refused as a typed whitespace refusal naming the config file", async () => {
+    await setAllowedRelayHosts(["relay.example.test:7351"])
+    mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
+    writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: "   ", allowedRelayHosts: ["relay.example.test:7351"] }))
+    const { deps, switched } = stubDeps()
+    const result = await connectRelayCore(deps, "https://relay.example.test:7351")
+    expect(result.title).toBe("refused")
+    expect(result.output).toContain("whitespace")
+    expect(result.output).toContain(getRelayConfigPath())
     expect(switched).toHaveLength(0)
   })
 })

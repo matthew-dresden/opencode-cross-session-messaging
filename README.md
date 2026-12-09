@@ -80,7 +80,8 @@ registry, request/response, relay-config, and token files are owner-only
 - **Shared-token auth**: the relay server requires the shared token on every
   data surface (`/api/*`, `/stats`, `/ws`). Clients send
   `Authorization: Bearer <token>`, or `?token=<token>` where headers are not
-  available (dashboard WebSocket). The token value is never logged.
+  available (dashboard WebSocket). The full token value is never logged (the
+  one disclosure is the masked tail described under Masking below).
   Resolution is per side:
   - server: `--token`, then `RELAY_TOKEN`, then the 0600 token file
     `cross-session-relay-token` in the state directory, then generate and
@@ -101,8 +102,10 @@ registry, request/response, relay-config, and token files are owner-only
   every tool output string (V1 and V2, replies included) and the relay
   server's own error responses are scrubbed there: a registered token is
   replaced by `[REDACTED]` in messages, stacks, `cause` chains, serialised
-  errors and log lines, and any `Bearer <token>` is scrubbed even when it
-  was never registered. This matters because on Node 22 `Headers.set` and
+  errors and log lines. As a backstop, `Bearer` (any letter case), whitespace
+  and then a run of at least `MIN_SECRET_CHARS` (8) characters, none of them
+  whitespace, `"`, `'`, `<`, `>`, `,` or `;`, is scrubbed even when that
+  token was never registered. This matters because on Node 22 `Headers.set` and
   `fetch` throw an error whose message contains a malformed header value
   (Bun's does not); host errors from the relay transport are replaced by a
   scrubbed copy at its single network boundary
@@ -114,20 +117,38 @@ registry, request/response, relay-config, and token files are owner-only
     `InvalidRelayTokenError` whose message names the source (for example
     `RELAY_TOKEN env`, `config file <path> (field "token")`,
     `connect_relay token argument`, `--token option`) and a reason class,
-    never the value; nothing is trimmed, dropped or defaulted past it
-    (a token file's surrounding whitespace is still trimmed, as before).
+    never the value; a refused token is never dropped, defaulted or
+    replaced by a later source. The only normalisation is the surrounding-
+    whitespace trim that some sources have always applied (table below).
     A token must be visible ASCII (`0x21`-`0x7E`), at least
     `MIN_SECRET_CHARS` (8) and at most `MAX_RELAY_TOKEN_CHARS` (512)
-    characters. Reason classes, in precedence order: `too-long`;
-    `control-character` (below `0x20` or `0x7f`: NUL, CR, LF, TAB, DEL);
-    `whitespace` (a space); `non-ascii`; `too-short` (the scrubber ignores
-    anything shorter, so such a token is refused rather than left
-    unscrubbable); `registry-full` (see below). Plugin init, the
-    `connect_relay` tool, the relay server start and the config persistence
-    all apply it; a malformed token appearing in the config while the daemon
-    runs is logged once (`plugin:poller:relay-token-refused`) and the live
-    transport is left unchanged. Tokens of 8-15 characters are still
-    accepted with the existing weak-token warning.
+    characters. Reason classes, in the order they are checked:
+    `registry-full` (checked first, because the token is registered before
+    its shape is checked; a value longer than the whole registry budget is
+    reported this way too); `too-long`; `control-character` (below `0x20` or
+    `0x7f`: NUL, CR, LF, TAB, DEL); `whitespace` (a space); `non-ascii`;
+    `too-short` (the scrubber ignores anything shorter, so such a token is
+    refused rather than left unscrubbable). Plugin init, the `connect_relay`
+    tool, the relay server start and the config persistence all apply it.
+    Plugin init reads the effective token even when no relay URL is stored,
+    so a malformed token in the environment or the config file makes plugin
+    init fail with the typed `InvalidRelayTokenError` instead of starting; a
+    malformed token appearing in the config while the daemon runs is logged
+    once (`plugin:poller:relay-token-refused`) and the live transport is left
+    unchanged. Tokens of 8-15 characters are still accepted with the existing
+    weak-token warning.
+
+    What is enforced per source:
+
+    | Source | Surrounding whitespace | Empty value |
+    |---|---|---|
+    | `--token` (server) | trimmed | after trimming, unset: the next source is used |
+    | `RELAY_TOKEN` env (server and client) | trimmed | after trimming, unset: the next source is used |
+    | `CROSS_SESSION_RELAY_TOKEN` env (client) | trimmed | after trimming, unset: the next source is used |
+    | token file `cross-session-relay-token` (server) | trimmed | after trimming, unset: a token is generated |
+    | `connect_relay` token argument | never trimmed: refused (`whitespace` or `control-character`) | `""` is refused as `too-short` by the V1 tool; the V2 definition drops an empty string, so it counts as omitted |
+    | `token` in `cross-session-relay.json` (client) | never trimmed: refused | `""` is unset; a whitespace-only value is refused as `whitespace` |
+    | `writeRelayUrl` token argument and the `RelayTransport` constructor | never trimmed: refused | `""` is refused as `too-short` |
   - **Bounded registry, fail closed**: at most `MAX_REGISTRY_ENTRIES` (4096)
     strings and `MAX_REGISTRY_CHARS` (1048576) characters, plus at most
     `MAX_SEGMENTS_PER_SECRET` (16) separated segments per secret. It never
@@ -136,11 +157,13 @@ registry, request/response, relay-config, and token files are owner-only
     the host to clear it.
   - **Masking**: the only code that may show part of a secret is
     `maskSecret`. A secret shorter than `MASK_MIN_LENGTH` (16) characters
-    shows `****`; a longer one shows `****...` plus its last
-    `MASK_VISIBLE_CHARS` (4) characters (Unicode code points), never a
-    leading character. Today the only place a token tail appears is the
-    `tokenHint` field of the `relay:transport:init` log line. All the
-    constants live in `src/constants.ts`.
+    shows `****`; a secret of exactly 16 characters or longer shows
+    `****...` plus its last `MASK_VISIBLE_CHARS` (4) characters (Unicode code
+    points), never a leading character. Today the only place a token tail
+    appears is the `tokenHint` field of the `relay:transport:init` log line:
+    `****` for a token under 16 characters, `****...` plus the last 4
+    characters from 16 characters up. All the constants live in
+    `src/constants.ts`.
 - **Loopback-default bind**: the relay binds `127.0.0.1` unless the operator
   passes an explicit `--host`; binding a wider interface is a deliberate
   operator decision.

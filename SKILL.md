@@ -62,8 +62,9 @@ description: 通过 cross-session-messaging 插件与其他 opencode session 协
   retry the same refused URL, and do not attempt to widen the allowlist:
   no tool can change it.
 - The relay token is operator-managed (`RELAY_TOKEN` env, or the 0600 token
-  file in the state directory). It is never printed in tool output or logs;
-  do not ask the user to paste it into a conversation. A malformed token
+  file in the state directory). It is never printed in tool output, and the
+  logs carry at most its last 4 characters (only for tokens of 16 characters
+  or more); do not ask the user to paste it into a conversation. A malformed token
   (control characters, spaces, non-ASCII, under 8 or over 512 characters) is
   refused whole: `connect_relay` returns a `refused` outcome naming the source
   and a reason class such as `control-character`, never the token. Do not

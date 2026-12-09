@@ -8,8 +8,9 @@
  * enumerates programmatically:
  *
  *   1. log sinks   - every console.*, process.stdout/stderr.write and
- *                    appendFileSync call: its argument must pass through
- *                    scrub().
+ *                    appendFileSync call: every value it writes must itself
+ *                    be a scrub() call (a scrub elsewhere in the arguments
+ *                    does not count).
  *   2. error-to-string formatting - every `.message` / `.stack` / `.cause`
  *                    read, `String(err)` and `${err}` interpolation: it must
  *                    sit inside a call to a choke function.
@@ -20,9 +21,10 @@
  *                    binding.
  *   4. network boundary - every fetch( that could carry an Authorization
  *                    header lives in the single guarded wrapper.
- *   5. tool return sites - every `execute(` of every V1 tool and V2
- *                    definition: every return passes through a scrubbing
- *                    helper.
+ *   5. tool return sites - every `execute` of every V1 tool and V2
+ *                    definition: EVERY return statement (parsed with the
+ *                    TypeScript compiler API, nested functions excluded)
+ *                    returns a scrubbing call, branch by branch.
  *   6. ad-hoc masking - no file slices a token/secret itself; masking lives
  *                    in maskSecret.
  *
@@ -34,6 +36,7 @@ import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_DIR = join(SRC_DIR, "..")
@@ -194,6 +197,75 @@ function lineOf(source: string, index: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// AST helpers (the TypeScript compiler API is already a devDependency).
+// ---------------------------------------------------------------------------
+
+function parse(file: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+}
+
+function visit(node: ts.Node, fn: (node: ts.Node) => void): void {
+  fn(node)
+  ts.forEachChild(node, (child) => visit(child, fn))
+}
+
+/** True when the expression IS a call to one of `scrubbers`, in every branch of a conditional. */
+function isScrubbedExpression(expr: ts.Expression, scrubbers: ReadonlySet<string>): boolean {
+  if (ts.isParenthesizedExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
+    return isScrubbedExpression(expr.expression, scrubbers)
+  }
+  if (ts.isConditionalExpression(expr)) {
+    return isScrubbedExpression(expr.whenTrue, scrubbers) && isScrubbedExpression(expr.whenFalse, scrubbers)
+  }
+  return ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && scrubbers.has(expr.expression.text)
+}
+
+interface SinkCall {
+  call: ts.CallExpression
+  /** Indexes of the arguments that carry the written value; null = not provable (a stream sink). */
+  dataArgs: number[] | null
+}
+
+/** Every log-like sink call in the file, with the arguments that carry what is written. */
+function sinkCalls(sourceFile: ts.SourceFile): SinkCall[] {
+  const found: SinkCall[] = []
+  visit(sourceFile, (node) => {
+    if (!ts.isCallExpression(node)) return
+    const callee = node.expression.getText(sourceFile)
+    if (/^console\.\w+$/.test(callee)) found.push({ call: node, dataArgs: node.arguments.map((_, i) => i) })
+    else if (/^process\.(?:stdout|stderr)\.write$/.test(callee)) found.push({ call: node, dataArgs: [0] })
+    else if (/(?:^|\.)appendFile(?:Sync)?$/.test(callee)) found.push({ call: node, dataArgs: [1] })
+    else if (/(?:^|\.)createWriteStream$/.test(callee)) found.push({ call: node, dataArgs: null })
+  })
+  return found
+}
+
+/** Every `execute` function of a tool definition (method or function-valued property). */
+function executeFunctions(sourceFile: ts.SourceFile): ts.FunctionLikeDeclaration[] {
+  const found: ts.FunctionLikeDeclaration[] = []
+  visit(sourceFile, (node) => {
+    if (ts.isMethodDeclaration(node) && node.name.getText(sourceFile) === "execute") found.push(node)
+    if (ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === "execute") {
+      if (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) found.push(node.initializer)
+    }
+  })
+  return found
+}
+
+/** The expressions a function returns: each return statement's own expression (null for a bare return), or an arrow's concise body. Nested functions are not entered. */
+function returnedExpressions(fn: ts.FunctionLikeDeclaration): Array<{ expr: ts.Expression | null; node: ts.Node }> {
+  const out: Array<{ expr: ts.Expression | null; node: ts.Node }> = []
+  if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return [{ expr: fn.body, node: fn.body }]
+  const walkBody = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node)) out.push({ expr: node.expression ?? null, node })
+    if (ts.isFunctionLike(node) && node !== fn) return
+    ts.forEachChild(node, walkBody)
+  }
+  if (fn.body) walkBody(fn.body)
+  return out
+}
+
+// ---------------------------------------------------------------------------
 // Detectors: pure functions over a { file -> source } map.
 // ---------------------------------------------------------------------------
 
@@ -229,7 +301,6 @@ function emptyDiscovery(): Discovery {
 
 const FORMATTING =
   /\.(?:message|stack|cause)\b|\bString\(\s*(?:err|error|e|cause|reason|ex)\s*\)|\$\{\s*(?:err|error|e|cause|ex)\s*\}|JSON\.stringify\(\s*(?:err|error|e|cause)\b/g
-const LOG_SINK = /\bappendFileSync\(|\bappendFile\(|\bconsole\.\w+\(|\bprocess\.(?:stdout|stderr)\.write\(|\bcreateWriteStream\(/g
 const LOGGER_CALL = /\blog\.(?:debug|info|warn|error)\(/g
 const TOKEN_SLICE = /\b\w*(?:token|secret|apikey|credential)\w*\s*\.\s*(?:slice|substring|substr)\s*\(/gi
 
@@ -283,12 +354,16 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     // 0. Logger call sites are discovered (their routing is proven by rules 1 and 2).
     discovery.loggerCallSites += [...skeleton.matchAll(LOGGER_CALL)].length
 
-    // 1. Log sinks must scrub their argument.
-    for (const m of skeleton.matchAll(LOG_SINK)) {
+    // 1. Log sinks: every value written must itself be a scrub() call.
+    const parsed = parse(file, source)
+    const chokes = new Set(CHOKE_CALLEES)
+    for (const sink of sinkCalls(parsed)) {
       discovery.logSinks += 1
-      const open = m.index + m[0].length - 1
-      const args = skeleton.slice(open, closerOf(skeleton, open))
-      if (!/\bscrub\(/.test(args)) flag("log-sink-not-scrubbed", m.index)
+      const wrapped = sink.dataArgs !== null && sink.dataArgs.length > 0 && sink.dataArgs.every((i) => {
+        const arg = sink.call.arguments[i]
+        return arg !== undefined && isScrubbedExpression(arg, chokes)
+      })
+      if (!wrapped) flag("log-sink-not-scrubbed", sink.call.getStart(parsed))
     }
 
     // 2. Error-to-string formatting must sit inside a choke call.
@@ -333,25 +408,20 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     }
     if (file === FETCH_WRAPPER_FILE && !/\bscrubError\(/.test(skeleton)) flag("fetch-wrapper-does-not-scrub", 0, "the wrapper has no scrubError call")
 
-    // 5. Tool return sites.
+    // 5. Tool return sites: every return of every execute is a scrubbing call, branch by branch.
     if (/^src\/tools\/[^/]+\.ts$/.test(file) || file === "src/v2Tools.ts") {
-      const helpers = new Set([...scrubbingHelpers(skeleton)])
-      for (const m of skeleton.matchAll(/\basync\s+execute\s*\(/g)) {
+      const scrubbers = new Set([...CHOKE_CALLEES, ...scrubbingHelpers(skeleton)])
+      const executes = executeFunctions(parsed)
+      for (const fn of executes) {
         discovery.toolExecuteSites += 1
-        const parenOpen = m.index + m[0].length - 1
-        const bodyOpen = skeleton.indexOf("{", closerOf(skeleton, parenOpen))
-        const body = skeleton.slice(bodyOpen, closerOf(skeleton, bodyOpen))
-        for (const r of body.matchAll(/\breturn\b([^;]*)/g)) {
+        for (const { expr, node } of returnedExpressions(fn)) {
           discovery.toolReturnSites += 1
-          const expr = r[1]!
-          const scrubs = CHOKE_CALLEES.some((c) => new RegExp(`\\b${c}\\(`).test(expr)) || [...helpers].some((h) => new RegExp(`\\b${h}\\(`).test(expr))
-          if (!scrubs) flag("tool-return-not-scrubbed", bodyOpen + (r.index ?? 0))
+          if (expr === null || !isScrubbedExpression(expr, scrubbers)) flag("tool-return-not-scrubbed", node.getStart(parsed))
         }
       }
       const v1 = [...skeleton.matchAll(/\btool\(\{/g)].length
       const v2 = [...skeleton.matchAll(/:\s*V2ToolDefinition\s*=\s*\{/g)].length
-      const executes = [...skeleton.matchAll(/\basync\s+execute\s*\(/g)].length
-      if (executes !== v1 + v2) flag("tool-definition-without-discovered-execute", 0, `${file}: ${v1 + v2} definitions, ${executes} execute sites`)
+      if (executes.length !== v1 + v2) flag("tool-definition-without-discovered-execute", 0, `${file}: ${v1 + v2} definitions, ${executes.length} execute sites`)
     }
 
     // 6. Masking lives in maskSecret.
@@ -453,7 +523,41 @@ describe("each detector fails on a seeded violation", () => {
     expect(seed(tool(`return { title: "t", output: raw }`), "src/tools/x.ts").map((f) => f.rule)).toContain("tool-return-not-scrubbed")
     expect(seed(tool(`return scrubOutcome({ title: "t", output: raw })`), "src/tools/x.ts")).toEqual([])
     expect(seed(`function wrap(o) { return scrubOutcome(o) }\n${tool(`return wrap(core())`)}`, "src/tools/x.ts")).toEqual([])
-    expect(seed(`export function make() { return tool({ execute: async (args) => 1 }) }`, "src/tools/x.ts").map((f) => f.rule)).toContain("tool-definition-without-discovered-execute")
+    expect(seed(`export function make() { return tool({ description: "d" }) }`, "src/tools/x.ts").map((f) => f.rule)).toContain("tool-definition-without-discovered-execute")
+    expect(seed(`export function make() { return tool({ execute: async (args) => raw }) }`, "src/tools/x.ts").map((f) => f.rule)).toContain("tool-return-not-scrubbed")
+    expect(seed(`export function make() { return tool({ execute: async (args) => scrubOutcome(raw) }) }`, "src/tools/x.ts")).toEqual([])
+  })
+
+  test("EVERY return is judged on its own expression: an early raw return is not masked by a later scrubbed one", () => {
+    const tool = (body: string): string => `export function make() { return tool({ async execute(args) {\n${body}\n} }) }`
+    const rules = (body: string): string[] => seed(tool(body), "src/tools/x.ts").map((f) => f.rule)
+    // The repo is semicolon-free: the early raw return is followed by a scrubbed one.
+    expect(rules(`if (x) { return { title: "t", output: raw } }\nreturn scrubOutcome(core())`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`if (x) { return raw }\nreturn scrub(core())`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`if (x) return raw\nreturn scrub(core())`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`if (x) { return scrubOutcome(a()) } else { return raw }`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`try { return scrubOutcome(a()) } catch (err) { return { title: "t", output: raw } }`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`const outcome = await core()\nreturn "reply" in outcome ? outcome.reply : scrubOutcome(outcome)`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`if (x) { return }\nreturn scrubOutcome(core())`)).toContain("tool-return-not-scrubbed")
+    expect(rules(`return raw; return scrubOutcome(core());`)).toContain("tool-return-not-scrubbed")
+    // Exactly the raw return is reported, once.
+    expect(seed(tool(`if (x) { return raw }\nreturn scrubOutcome(core())`), "src/tools/x.ts").filter((f) => f.rule === "tool-return-not-scrubbed")).toHaveLength(1)
+    // Every return scrubbed (conditional branches included, nested functions ignored) passes.
+    expect(rules(`if (x) { return scrubOutcome(a()) }\nreturn scrubOutcome(core())`)).toEqual([])
+    expect(rules(`const outcome = await core()\nreturn "reply" in outcome ? scrub(outcome.reply) : scrubOutcome(outcome)`)).toEqual([])
+    expect(rules(`const f = () => { return raw }\nreturn scrubOutcome(f())`)).toEqual([])
+    expect(rules(`return scrubOutcome(await core())`)).toEqual([])
+  })
+
+  test("a sink whose logged value is not itself wrapped by scrub is flagged, even with a scrub call elsewhere in its arguments", () => {
+    expect(seed(`console.log(raw, scrub("x"))`).map((f) => f.rule)).toContain("log-sink-not-scrubbed")
+    expect(seed(`console.log(scrub("x"), raw)`).map((f) => f.rule)).toContain("log-sink-not-scrubbed")
+    expect(seed(`appendFileSync(scrub(path), line)`).map((f) => f.rule)).toContain("log-sink-not-scrubbed")
+    expect(seed(`process.stderr.write(raw + scrub("x"))`).map((f) => f.rule)).toContain("log-sink-not-scrubbed")
+    expect(seed(`console.log(scrub(raw))`)).toEqual([])
+    expect(seed(`appendFileSync(path, scrub(line))`)).toEqual([])
+    expect(seed(`process.stderr.write(scrub(raw))`)).toEqual([])
+    expect(seed(`console.log(scrub(a), scrub(b))`)).toEqual([])
   })
 
   test("ad-hoc masking of a token", () => {

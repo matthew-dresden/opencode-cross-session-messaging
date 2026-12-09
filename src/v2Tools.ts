@@ -2,6 +2,7 @@ import {
   DEFAULT_ASK_TIMEOUT_MS,
   MAX_ASK_TIMEOUT_MS,
 } from "./constants.ts"
+import { scrub } from "./redact.ts"
 import type { ITransport } from "./transport/interface.ts"
 import type { DelegatingTransport } from "./transport/delegating.ts"
 import { askSessionCore } from "./tools/askSession.ts"
@@ -27,8 +28,8 @@ import type {
  * carried verbatim in `content`.
  */
 
-function toContent(outcome: ToolOutcome): V2ToolResult {
-  return { content: outcome.output }
+function toContent(outcome: ToolOutcome | { reply: string }): V2ToolResult {
+  return { content: scrub("reply" in outcome ? outcome.reply : outcome.output) }
 }
 
 export interface V2ToolDeps {
@@ -157,9 +158,7 @@ export function buildV2Tools(deps: V2ToolDeps): V2ToolDefinition[] {
           typeof input.timeoutMs === "number" ? input.timeoutMs : undefined,
         abort: context.signal,
       })
-      return "reply" in outcome
-        ? { content: outcome.reply }
-        : toContent(outcome)
+      return toContent(outcome)
     },
   }
 

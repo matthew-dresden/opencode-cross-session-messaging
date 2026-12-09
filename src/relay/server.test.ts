@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getStateDir } from "../xdg.ts"
+import { MIN_RECOMMENDED_TOKEN_CHARS } from "./token.ts"
 import { RelayServer } from "./server.ts"
 
 const TOKEN = "test-token-red-green-refactor"
@@ -245,19 +246,33 @@ describe("RelayServer WebSocket snapshot privacy", () => {
 describe("RelayServer weak-token warning", () => {
   const logPath = (): string => join(getStateDir(), "cross-session-relay-server.log")
 
-  test("an operator-supplied token shorter than 16 chars logs a loud warning (still accepted)", async () => {
-    const s = new RelayServer({ port: 0, token: "tiny" })
+  test("an operator-supplied token shorter than 16 chars (above the scrubbing floor) logs a loud warning (still accepted)", async () => {
+    const weak = "shorttok12"
+    expect(weak.length).toBeLessThan(MIN_RECOMMENDED_TOKEN_CHARS)
+    const s = new RelayServer({ port: 0, token: weak })
     s.start()
     server = s
     const res = await fetch(`${baseUrl(s)}/stats`, {
-      headers: { Authorization: "Bearer tiny" },
+      headers: { Authorization: `Bearer ${weak}` },
     })
     // Never warn-then-refuse: the short token still authorizes.
     expect(res.status).toBe(200)
     const log = readFileSync(logPath(), "utf8")
     expect(log).toContain("weak relay token")
     // The warning must never carry the token value itself.
-    expect(log).not.toContain("tiny")
+    expect(log).not.toContain(weak)
+  })
+
+  test("a token below the scrubbing floor is refused at start (it could not be scrubbed)", () => {
+    const s = new RelayServer({ port: 0, token: "tiny" })
+    let message = ""
+    try {
+      s.start()
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain("too-short")
+    expect(message).not.toContain("tiny")
   })
 
   test("a 32-char operator token does not trigger the warning", async () => {

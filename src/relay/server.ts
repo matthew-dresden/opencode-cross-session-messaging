@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { RELAY_DEFAULT_PORT } from "../constants.ts"
+import { errText, scrub } from "../redact.ts"
 import { getStateDir } from "../xdg.ts"
 import {
   CORE_BROADCAST_EVENTS,
@@ -85,10 +86,11 @@ export class RelayServer {
   start(): void {
     if (this.server) return
     this.token = resolveRelayToken({ token: this.tokenOption })
-    // Weak-token warning (W1-U2c item G): a short operator-supplied token is
-    // warned about loudly at startup but still accepted (never
-    // warn-then-refuse). Generated tokens are 256-bit and never qualify.
-    // The token value itself is never logged.
+    // Weak-token warning (W1-U2c item G): an operator-supplied token of
+    // MIN_SECRET_CHARS to MIN_RECOMMENDED_TOKEN_CHARS - 1 characters is
+    // accepted with this warning; a shorter one was already refused by
+    // resolveRelayToken (reason `too-short`). Generated tokens are 256-bit and
+    // do not qualify. The warning text does not include the token.
     if (isWeakRelayToken(this.token)) {
       this.writeLog({
         level: "warn",
@@ -154,7 +156,7 @@ export class RelayServer {
   private broadcast(event: { type: string; data: unknown }): void {
     let json: string
     try {
-      json = JSON.stringify(event)
+      json = scrub(JSON.stringify(event))
     } catch {
       return
     }
@@ -171,7 +173,9 @@ export class RelayServer {
     this.wsClients.add(ws)
     try {
       ws.send(
-        JSON.stringify({ type: "snapshot", data: this.core.getSnapshot() }),
+        scrub(
+          JSON.stringify({ type: "snapshot", data: this.core.getSnapshot() }),
+        ),
       )
     } catch {
       /* ignore */
@@ -194,7 +198,9 @@ export class RelayServer {
     try {
       appendFileSync(
         this.serverLogPath,
-        `${new Date().toISOString()} [${evt.level}] [${evt.tag}] ${evt.message}\n`,
+        scrub(
+          `${new Date().toISOString()} [${evt.level}] [${evt.tag}] ${evt.message}\n`,
+        ),
       )
     } catch {
       /* ignore */
@@ -266,10 +272,10 @@ export class RelayServer {
       this.writeLog({
         level: "error",
         tag: "relay",
-        message: `request error: ${(err as Error).message}`,
+        message: `request error: ${errText(err)}`,
       })
       return Response.json(
-        { error: `internal error: ${(err as Error).message}` },
+        { error: `internal error: ${errText(err)}` },
         { status: 500 },
       )
     }

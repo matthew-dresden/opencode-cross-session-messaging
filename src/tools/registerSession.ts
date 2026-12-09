@@ -1,5 +1,6 @@
 import { tool } from "@opencode-ai/plugin/tool"
 import { log } from "../logger.ts"
+import { errText, scrubOutcome } from "../redact.ts"
 import type { ITransport } from "../transport/interface.ts"
 
 /** What a tool execution reports back to its host (V1 wire shape). */
@@ -63,10 +64,10 @@ export async function registerSessionCore(
         `Updated: ${new Date(entry.updatedAt).toISOString()}`,
     }
   } catch (error) {
-    log.warn("register_session:fail", { error: String(error) })
+    log.warn("register_session:fail", { error: errText(error) })
     return {
       title: "register failed",
-      output: `register_session failed: ${String(error)}`,
+      output: `register_session failed: ${errText(error)}`,
     }
   }
 }
@@ -98,13 +99,15 @@ export function createRegisterSessionTool(
         ),
     },
     async execute(args, ctx) {
-      return registerSessionCore(
-        { transport, ...input },
-        {
-          sessionId: ctx.sessionID,
-          directory: ctx.directory,
-          summary: args.summary,
-        },
+      return scrubOutcome(
+        await registerSessionCore(
+          { transport, ...input },
+          {
+            sessionId: ctx.sessionID,
+            directory: ctx.directory,
+            summary: args.summary,
+          },
+        ),
       )
     },
   })

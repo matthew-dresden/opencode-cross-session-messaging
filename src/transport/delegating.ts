@@ -1,4 +1,5 @@
 import { log } from "../logger.ts"
+import { errText } from "../redact.ts"
 import type { RegistryEntry } from "../types.ts"
 import type { ITransport, InboxHandler } from "./interface.ts"
 
@@ -39,7 +40,7 @@ export class DelegatingTransport implements ITransport {
       } catch (err) {
         log.warn("delegating:switchTo:re-register-fail", {
           sessionId: entry.sessionId,
-          error: err instanceof Error ? err.message : String(err),
+          error: errText(err),
         })
       }
     }

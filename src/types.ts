@@ -10,6 +10,8 @@
  * not exist; using the SDK-provided value avoids that branch entirely.
  */
 
+import { ScrubbedError } from "./redact.ts"
+
 export const REGISTRY_SCHEMA_VERSION = 1 as const
 
 export interface RegistryEntry {
@@ -51,14 +53,14 @@ export interface AskSessionArgs {
  * text strings — the classes themselves never surface to LLM callers.
  */
 
-export class SessionNotFoundError extends Error {
+export class SessionNotFoundError extends ScrubbedError {
   constructor(public readonly sessionId: string) {
     super(`Session ${sessionId} not found`)
     this.name = "SessionNotFoundError"
   }
 }
 
-export class AskTimeoutError extends Error {
+export class AskTimeoutError extends ScrubbedError {
   constructor(
     public readonly sessionId: string,
     public readonly timeoutMs: number,
@@ -68,7 +70,7 @@ export class AskTimeoutError extends Error {
   }
 }
 
-export class NoResponseError extends Error {
+export class NoResponseError extends ScrubbedError {
   constructor(public readonly sessionId: string) {
     super(`Session ${sessionId} produced an empty reply`)
     this.name = "NoResponseError"

@@ -10,6 +10,8 @@ import {
 import { PLUGIN_ID } from "./constants.ts"
 import { createEventHandler, runV2EventSubscription } from "./eventHooks.ts"
 import { initLogger, log } from "./logger.ts"
+import { errText, scrub } from "./redact.ts"
+import { tokenRefusalDetail } from "./relay/token.ts"
 import { validateRelayUrl, type RelayUrlDecision } from "./relayPolicy.ts"
 import { createAskSessionTool } from "./tools/askSession.ts"
 import { createConnectRelayTool } from "./tools/connectRelay.ts"
@@ -69,8 +71,10 @@ function relayPolicyDecision(url: string): RelayUrlDecision {
  * operator allowlist, and the effective token. The poller re-evaluates the
  * policy whenever this digest changes (W1-U2c), so an operator can recover
  * from an init refusal by fixing the allowlist or rotating the token
- * without touching the URL. Hashed so the token value never lands in
- * state or logs.
+ * without touching the URL. Hashed so the token value is not stored in
+ * state or logs. It reads the effective token through getRelayToken(), which
+ * throws InvalidRelayTokenError for a refused token: the config poller catches
+ * that, and plugin init lets it propagate.
  */
 function relayPolicyDigest(): string {
   return createHash("sha256")
@@ -108,7 +112,7 @@ async function wireDaemon(params: {
       log.error("plugin:init:relay-refused", {
         relayUrl,
         code: decision.code,
-        reason: decision.message,
+        reason: scrub(decision.message),
         detail:
           "stored relay URL failed the relay policy (https-default + operator allowlist); staying on file IPC until the operator fixes the config or calls connect_relay; the config poller re-evaluates on every policy-input change (relay URL, allowlist, token)",
       })
@@ -143,6 +147,7 @@ async function wireDaemon(params: {
   let generation = 0
   let switching = false
   let lastRefusalSignature: string | null = null
+  let lastTokenRefusal: string | null = null
 
   /** Marker kind of the live inner transport ("relay" for RelayTransport). */
   function liveInnerKind(): string | undefined {
@@ -198,7 +203,7 @@ async function wireDaemon(params: {
             log.warn("plugin:poller:relay-refused", {
               url: currentUrl,
               code: decision.code,
-              reason: decision.message,
+              reason: scrub(decision.message),
               detail:
                 "policy inputs changed but the relay URL still fails the policy (https-default + operator allowlist); fix the config or call connect_relay",
             })
@@ -238,7 +243,7 @@ async function wireDaemon(params: {
     } catch (err) {
       log.warn("config:relay-connect-fail", {
         url: currentUrl,
-        error: err instanceof Error ? err.message : String(err),
+        error: errText(err),
       })
       // Re-arm so the next cycle retries this evaluation instead of
       // swallowing the change.
@@ -251,7 +256,27 @@ async function wireDaemon(params: {
   const configPoller = setInterval(() => {
     if (switching) return
     const currentUrl = getRelayUrl()
-    const digest = relayPolicyDigest()
+    let digest: string
+    try {
+      digest = relayPolicyDigest()
+    } catch (err) {
+      // A refused relay token (typed InvalidRelayTokenError, which names the
+      // source and reason, not the value) is logged when its text differs from
+      // the last one logged; a good cycle resets that memory, so a token that
+      // recovers and breaks again is logged again. The live transport is left
+      // as it is and the next cycle re-checks. This catch keeps a refused
+      // token from throwing out of the timer callback.
+      const refusal = errText(err)
+      if (refusal !== lastTokenRefusal) {
+        lastTokenRefusal = refusal
+        log.error("plugin:poller:relay-token-refused", {
+          error: refusal,
+          detail: tokenRefusalDetail(err),
+        })
+      }
+      return
+    }
+    lastTokenRefusal = null
     // Digest gate with a generation bypass: skip when nothing changed,
     // except when a tool connect bumped the generation (W1-U2d amendment).
     if (digest === lastDigest && generation === 0) return

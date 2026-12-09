@@ -4,6 +4,7 @@ import {
   MAX_ASK_TIMEOUT_MS,
 } from "../constants.ts"
 import { log } from "../logger.ts"
+import { errText, scrub, scrubOutcome } from "../redact.ts"
 import type { ITransport } from "../transport/interface.ts"
 import { AskTimeoutError } from "../types.ts"
 import { randomUUID } from "node:crypto"
@@ -70,13 +71,11 @@ export async function askSessionCore(
       }
     }
   } catch (err: unknown) {
-    log.warn("ask_session:registry-read-fail", { error: String(err) })
+    log.warn("ask_session:registry-read-fail", { error: errText(err) })
     return {
       title: "registry read error",
       output:
-        `ask_session error: could not read the shared registry: ${
-          err instanceof Error ? err.message : String(err)
-        }. The registry file may be corrupt.`,
+        `ask_session error: could not read the shared registry: ${errText(err)}. The registry file may be corrupt.`,
     }
   }
 
@@ -126,7 +125,7 @@ export async function askSessionCore(
         output: `ask_session error: the ask was aborted (either by tool cancellation or user interrupt).`,
       }
     }
-    const errMsg = err instanceof Error ? err.message : String(err)
+    const errMsg = errText(err)
     log.warn("ask_session:unknown-error", {
       sessionId: call.sessionId,
       error: errMsg,
@@ -179,7 +178,7 @@ export function createAskSessionTool(
         timeoutMs: args.timeoutMs,
         abort: ctx.abort,
       })
-      return "reply" in outcome ? outcome.reply : outcome
+      return "reply" in outcome ? scrub(outcome.reply) : scrubOutcome(outcome)
     },
   })
 }

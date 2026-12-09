@@ -1,13 +1,13 @@
 import { scrubError } from "../redact.ts"
 
 /**
- * The relay transport's network boundary. Every call that can carry the
- * relay token (the Authorization header) goes through these helpers, and
- * every rejection that comes out of the host (fetch, Headers, the response
- * body readers) is replaced by a scrubbed copy: on Node 22 those errors echo
- * the offending header VALUE in their message, and a body parse failure can
- * echo the relay's reply. src/redactCallSites.test.ts fails if any other
- * source file calls fetch with credentials.
+ * The relay transport's network boundary. The transport's fetch calls (which
+ * carry the Authorization header) go through these helpers, and a rejection
+ * of fetch or of a response body reader is replaced by a scrubbed copy: on
+ * Node 22 a malformed header value makes fetch reject with a message that
+ * echoes the VALUE, and a body parse failure can echo the relay's reply.
+ * src/redactCallSites.test.ts fails if a `fetch(` appears elsewhere under
+ * src/.
  */
 
 async function scrubbed<T>(operation: () => Promise<T>): Promise<T> {

@@ -1,9 +1,9 @@
 /**
  * Child process for src/registryFull.test.ts (not a test file: no `.test.`
  * suffix, outside src/, never shipped). It FILLS the process-wide secret
- * registry to its documented bound, then drives every relay-token entry point
- * with a fresh, well-formed token and prints what each one did as one JSON
- * line. It runs in its own process because a full registry is permanent for
+ * registry to its documented bound, then drives the env load path, the
+ * server resolver, the RelayTransport constructor and connect_relay with a
+ * fresh, well-formed token and prints what each one did as one JSON line. It runs in its own process because a full registry is permanent for
  * the life of a process and would break every other suite.
  *
  * Input (environment, fabricated by the parent at run time):

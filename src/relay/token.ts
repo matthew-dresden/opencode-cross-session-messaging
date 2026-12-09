@@ -14,16 +14,18 @@ import { getStateDir } from "../xdg.ts"
  *   3. token file `<stateDir>/opencode/cross-session-relay-token` (0600)
  *   4. generate a cryptographically random token and persist it 0600
  *
- * The full token value is NEVER logged: callers print only the file path or
- * the source descriptor (`tokenSourceDescription`). (The one disclosure is the
- * masked tail of `maskSecret`, in the transport-init log line.)
+ * This module does not log the token: callers print only the file path or the
+ * source descriptor (`tokenSourceDescription`). (The only part of a token the
+ * plugin logs is the masked tail of `maskSecret`, in the transport-init log
+ * line.)
  *
- * Every token, from every source, goes through `adoptRelayToken`: it is
- * registered with the scrubber (src/redact.ts) BEFORE it is validated, so
- * even a refused value never reaches an error, a log or a tool output, and a
- * malformed value is refused whole with a typed `InvalidRelayTokenError`
- * (names the source and a reason class, never the value). A refused token is
- * never dropped, defaulted or replaced by a later source.
+ * The token that wins resolution goes through `adoptRelayToken`: it is
+ * registered with the scrubber (src/redact.ts) BEFORE it is validated, so a
+ * refused value is scrubbed from the errors, logs and tool outputs that pass
+ * through the choke point, and a malformed value is refused whole with a typed
+ * `InvalidRelayTokenError` (names the source and a reason class, never the
+ * value). A refused token is not dropped, defaulted or replaced by a later
+ * source.
  *
  * What is enforced per source: `--token`, `RELAY_TOKEN` and the token file are
  * trimmed of surrounding whitespace (a shell and file-newline artefact) and a
@@ -31,8 +33,7 @@ import { getStateDir } from "../xdg.ts"
  * (src/config.ts) trims the two env vars the same way, while the
  * `connect_relay` argument, the config-file token and the `writeRelayUrl`
  * argument are validated exactly as given (no trimming). `registry-full` is
- * the first reason a token can be refused, because it is registered before
- * its shape is checked.
+ * checked first, because the token is registered before its shape is checked.
  */
 
 export const RELAY_TOKEN_FILENAME = "cross-session-relay-token"

@@ -57,9 +57,9 @@ export const RELAY_HTTP_POLL_MS = 1_000
 export const SESSION_DISCOVERY_MS = 10_000
 
 /**
- * Secret hygiene (src/redact.ts, src/relay/token.ts). Every secret the plugin
- * loads (the relay token) is registered with the scrubber and every error,
- * log field and tool output is scrubbed of it at one choke point.
+ * Secret hygiene (src/redact.ts, src/relay/token.ts). The relay token that
+ * wins resolution is registered with the scrubber, which replaces it in the
+ * sinks listed in the src/redact.ts header.
  */
 
 /**
@@ -85,10 +85,11 @@ export const MAX_REGISTRY_CHARS = 1_048_576
 export const MAX_RELAY_TOKEN_CHARS = 512
 
 /**
- * The one masking rule for a secret shown to a human: a secret shorter than
- * MASK_MIN_LENGTH characters reveals NOTHING; a longer one reveals at most
- * its last MASK_VISIBLE_CHARS characters, never a leading character.
- * Characters are Unicode code points. Applied only by `maskSecret`.
+ * The masking rule for a secret shown to a human: a secret shorter than
+ * MASK_MIN_LENGTH characters reveals nothing; one of at least MASK_MIN_LENGTH
+ * characters reveals only its last MASK_VISIBLE_CHARS characters, never a
+ * leading character. Characters are Unicode code points. Used by
+ * `maskSecret`.
  */
 export const MASK_MIN_LENGTH = 16
 export const MASK_VISIBLE_CHARS = 4

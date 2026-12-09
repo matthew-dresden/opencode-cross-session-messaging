@@ -33,8 +33,9 @@ export function initLogger(c: Client | null): void {
 /**
  * The plugin log's one write path. Fields are redacted (strings, keys,
  * Errors with their stack and cause chain) before they are serialised, and
- * the finished line is scrubbed again at the sink, so a registered secret
- * reaches the file in no form (src/redact.ts).
+ * the finished line is scrubbed again at the sink, so a registered secret is
+ * replaced (value, JSON-escaped form and segments) before the line is
+ * written (src/redact.ts).
  */
 function emit(level: Level, tag: string, extra?: unknown): void {
   let payload = ""

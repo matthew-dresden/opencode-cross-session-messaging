@@ -142,6 +142,17 @@ describe("SecretRegistry bounds", () => {
     expect(registry.size).toBeGreaterThanOrEqual(1 + MAX_SEGMENTS_PER_SECRET)
   })
 
+  test("segment MAX_SEGMENTS_PER_SECRET + 1 is NOT registered: the registry holds exactly the value, its escaped form and the first MAX segments", () => {
+    const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
+    const segments = Array.from({ length: MAX_SEGMENTS_PER_SECRET + 1 }, (_, i) => `segment${String(i).padStart(4, "0")}`)
+    registry.register(segments.join("\n"))
+    expect(registry.size).toBe(2 + MAX_SEGMENTS_PER_SECRET)
+    const last = segments[MAX_SEGMENTS_PER_SECRET]!
+    const lastRegistered = segments[MAX_SEGMENTS_PER_SECRET - 1]!
+    expect(registry.scrub(`echo ${lastRegistered} end`)).toBe(`echo ${REDACTED} end`)
+    expect(registry.scrub(`echo ${last} end`)).toBe(`echo ${last} end`)
+  })
+
   test("a value over maxSegmentedChars is registered whole, with no segments", () => {
     const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
     const value = Array.from({ length: 5000 }, (_, i) => `seg${String(i).padStart(5, "0")}`).join("\n")
@@ -227,6 +238,10 @@ describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
     registry.register(plainSecret(blocks, Math.max(remainder, MIN_SECRET_CHARS)))
     used += Math.max(remainder, MIN_SECRET_CHARS)
     expect(used).toBe(MAX_REGISTRY_CHARS - MIN_SECRET_CHARS)
+    // Exactly MIN_SECRET_CHARS of budget left: one character more is refused, whole.
+    const sizeBefore = registry.size
+    expect(() => registry.register(plainSecret(blocks + 3, MIN_SECRET_CHARS + 1))).toThrow(SecretRegistryFullError)
+    expect(registry.size).toBe(sizeBefore)
     // Exactly MIN_SECRET_CHARS left: an exact-fit secret is accepted ...
     registry.register(plainSecret(blocks + 1, MIN_SECRET_CHARS))
     const size = registry.size

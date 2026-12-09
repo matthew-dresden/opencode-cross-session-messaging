@@ -4,7 +4,7 @@
 
 An [OpenCode](https://opencode.ai) **plugin** that lets multiple sessions on the same machine communicate with each other — regardless of whether they share the same daemon process. Any session can register its task summary to a shared registry, discover other active sessions, and send a **blocking question** to a target session, which automatically generates an AI reply.
 
-> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + **251 unit tests, 0 failures** + clean `tsc --noEmit`.
+> **Status**: Core implemented: 4 tools + `session.deleted` event hook + TUI panel + unit tests (`bun test`) + clean `tsc --noEmit`.
 
 ## Why
 
@@ -80,8 +80,9 @@ registry, request/response, relay-config, and token files are owner-only
 - **Shared-token auth**: the relay server requires the shared token on every
   data surface (`/api/*`, `/stats`, `/ws`). Clients send
   `Authorization: Bearer <token>`, or `?token=<token>` where headers are not
-  available (dashboard WebSocket). The full token value is never logged (the
-  one disclosure is the masked tail described under Masking below).
+  available (dashboard WebSocket). The plugin does not log the full token value;
+  the only part of it that is logged is the masked tail described under
+  Masking below.
   Resolution is per side:
   - server: `--token`, then `RELAY_TOKEN`, then the 0600 token file
     `cross-session-relay-token` in the state directory, then generate and
@@ -93,33 +94,51 @@ registry, request/response, relay-config, and token files are owner-only
   Generated tokens are 256-bit; operator-supplied tokens should be
   comparable in strength, and the env or token-file channels are preferred
   over `--token`, which is visible in the local process list.
-- **Token material is scrubbed at one choke point** (`src/redact.ts`):
-  every relay token, from every source (the `connect_relay` argument, both
-  env vars, the config file, `--token`, the token file), is registered with
-  the scrubber before it is validated, so even a refused value is covered.
-  Every error message the plugin builds (`ScrubbedError`), every log field
-  and log line (the plugin log, the relay server log, the relay CLI output),
-  every tool output string (V1 and V2, replies included) and the relay
-  server's own error responses are scrubbed there: a registered token is
-  replaced by `[REDACTED]` in messages, stacks, `cause` chains, serialised
-  errors and log lines. As a backstop, `Bearer` (any letter case), whitespace
-  and then a run of at least `MIN_SECRET_CHARS` (8) characters, none of them
+- **Token material is scrubbed at one choke point** (`src/redact.ts`).
+  The token that wins resolution on each side (the `connect_relay` argument,
+  `CROSS_SESSION_RELAY_TOKEN`, `RELAY_TOKEN`, the config-file token,
+  `--token` or the token file; a source that loses resolution is not read)
+  is registered with the scrubber before it is validated, so a refused value
+  is covered too. A registered token is replaced by `[REDACTED]` (a token of
+  up to 512 characters also in its JSON-escaped form and in up to 16
+  whitespace-separated segments of 8 or more characters) in:
+  - the plugin log: fields are redacted (strings, keys, `Error` objects with
+    their stack and `cause` chain) and each finished line is scrubbed again
+    before it is written;
+  - errors the plugin constructs outside `src/redact.ts`, which are
+    `ScrubbedError` subclasses (message and `cause` chain scrubbed at
+    construction), and errors rejected by `fetch` and by the response body
+    readers in the relay transport, which `src/transport/relayFetch.ts`
+    replaces with scrubbed copies (message, name, stack, `cause` chain);
+  - tool output text, V1 and V2, `ask_session` replies included;
+  - the relay server's log lines, its WebSocket broadcast and snapshot
+    messages and its 500 error body; the relay CLI's console output; and the
+    error text shown in TUI toasts.
+
+  Not scrubbed: the relay server's HTTP data responses (`/stats`,
+  `/api/poll`, session lists, lookups, ask results), which carry the
+  authenticated clients' own fields plus server-assigned ids and
+  timestamps; the question and reply text relayed between sessions; the
+  files in the state directory other than the plugin and relay server logs;
+  and anything the host or runtime prints itself. `src/redactCallSites.test.ts` discovers the log
+  sinks, error formatting, error constructions, throws, `fetch` calls and
+  tool `execute` returns in the source and fails if one bypasses the choke
+  point. As a backstop, `Bearer` (any letter case), whitespace and then a
+  run of at least `MIN_SECRET_CHARS` (8) characters, none of them
   whitespace, `"`, `'`, `<`, `>`, `,` or `;`, is scrubbed even when that
-  token was never registered. This matters because on Node 22 `Headers.set` and
-  `fetch` throw an error whose message contains a malformed header value
-  (Bun's does not); host errors from the relay transport are replaced by a
-  scrubbed copy at its single network boundary
-  (`src/transport/relayFetch.ts`). The guarantee is "registered tokens and
-  Bearer tokens", not "any secret-looking text". A log line whose fields
-  cannot be redacted is written with `[fields dropped: redaction failed]`
-  instead, never from the raw object.
+  token was never registered. This matters because on Node 22 `Headers.set`
+  and `fetch` throw an error whose message contains a malformed header value
+  (Bun's does not). The guarantee is "registered tokens and Bearer tokens",
+  not "any secret-looking text". A log line whose fields cannot be redacted
+  is written with `[fields dropped: redaction failed]` instead, not from the
+  raw object.
   - **Malformed tokens are refused whole** at load with a typed
     `InvalidRelayTokenError` whose message names the source (for example
     `RELAY_TOKEN env`, `config file <path> (field "token")`,
     `connect_relay token argument`, `--token option`) and a reason class,
-    never the value; a refused token is never dropped, defaulted or
-    replaced by a later source. The only normalisation is the surrounding-
-    whitespace trim that some sources have always applied (table below).
+    never the value; a refused token is not dropped, defaulted or replaced by
+    a later source. The only normalisation is the surrounding-whitespace
+    trim that some sources have always applied (table below).
     A token must be visible ASCII (`0x21`-`0x7E`), at least
     `MIN_SECRET_CHARS` (8) and at most `MAX_RELAY_TOKEN_CHARS` (512)
     characters. Reason classes, in the order they are checked:
@@ -129,14 +148,16 @@ registry, request/response, relay-config, and token files are owner-only
     `0x7f`: NUL, CR, LF, TAB, DEL); `whitespace` (a space); `non-ascii`;
     `too-short` (the scrubber ignores anything shorter, so such a token is
     refused rather than left unscrubbable). Plugin init, the `connect_relay`
-    tool, the relay server start and the config persistence all apply it.
+    tool, the relay server start, the `RelayTransport` constructor and the
+    config persistence (`writeRelayUrl`) apply it.
     Plugin init reads the effective token even when no relay URL is stored,
     so a malformed token in the environment or the config file makes plugin
     init fail with the typed `InvalidRelayTokenError` instead of starting; a
     malformed token appearing in the config while the daemon runs is logged
-    once (`plugin:poller:relay-token-refused`) and the live transport is left
-    unchanged. Tokens of 8-15 characters are still accepted with the existing
-    weak-token warning.
+    once per distinct refusal (`plugin:poller:relay-token-refused`) and the
+    live transport is left unchanged. Tokens of 8-15 characters are still
+    accepted; `connect_relay` and the relay server start give them the
+    existing weak-token warning.
 
     What is enforced per source:
 
@@ -146,23 +167,24 @@ registry, request/response, relay-config, and token files are owner-only
     | `RELAY_TOKEN` env (server and client) | trimmed | after trimming, unset: the next source is used |
     | `CROSS_SESSION_RELAY_TOKEN` env (client) | trimmed | after trimming, unset: the next source is used |
     | token file `cross-session-relay-token` (server) | trimmed | after trimming, unset: a token is generated |
-    | `connect_relay` token argument | never trimmed: refused (`whitespace` or `control-character`) | `""` is refused as `too-short` by the V1 tool; the V2 definition drops an empty string, so it counts as omitted |
-    | `token` in `cross-session-relay.json` (client) | never trimmed: refused | `""` is unset; a whitespace-only value is refused as `whitespace` |
-    | `writeRelayUrl` token argument and the `RelayTransport` constructor | never trimmed: refused | `""` is refused as `too-short` |
+    | `connect_relay` token argument | not trimmed: refused (`whitespace` or `control-character`) | `""` is refused as `too-short` by the V1 tool; the V2 definition drops an empty string, so it counts as omitted |
+    | `token` in `cross-session-relay.json` (client) | not trimmed: refused | `""` is unset; a whitespace-only value is refused (`whitespace` for spaces, `control-character` once it holds a tab or newline) |
+    | `writeRelayUrl` token argument and the `RelayTransport` constructor | not trimmed: refused | `""` is refused as `too-short` |
   - **Bounded registry, fail closed**: at most `MAX_REGISTRY_ENTRIES` (4096)
     strings and `MAX_REGISTRY_CHARS` (1048576) characters, plus at most
-    `MAX_SEGMENTS_PER_SECRET` (16) separated segments per secret. It never
-    evicts (an evicted secret would become leakable again): a registration
-    that would exceed a bound is refused whole as `registry-full`; restart
-    the host to clear it.
-  - **Masking**: the only code that may show part of a secret is
-    `maskSecret`. A secret shorter than `MASK_MIN_LENGTH` (16) characters
+    `MAX_SEGMENTS_PER_SECRET` (16) separated segments per secret. It is
+    process-wide and never evicts (an evicted secret would become leakable
+    again): a registration that would exceed a bound is refused whole as
+    `registry-full`; restart the host to clear it.
+  - **Masking**: the masking function is `maskSecret` (the call-site test
+    flags slicing of token-named values elsewhere). A secret shorter than `MASK_MIN_LENGTH` (16) characters
     shows `****`; a secret of exactly 16 characters or longer shows
     `****...` plus its last `MASK_VISIBLE_CHARS` (4) characters (Unicode code
-    points), never a leading character. Today the only place a token tail
-    appears is the `tokenHint` field of the `relay:transport:init` log line:
+    points), never a leading character. The only caller of `maskSecret` is the
+    relay transport's `relay:transport:init` log line, whose `tokenHint`
+    field is:
     `****` for a token under 16 characters, `****...` plus the last 4
-    characters from 16 characters up. All the constants live in
+    characters from 16 characters up. The numeric constants live in
     `src/constants.ts`.
 - **Loopback-default bind**: the relay binds `127.0.0.1` unless the operator
   passes an explicit `--host`; binding a wider interface is a deliberate
@@ -236,7 +258,7 @@ After changing the config, **fully quit and reopen** OpenCode.
 ```bash
 bun install
 bun run typecheck    # tsc --noEmit
-bun test             # 251 tests / 21 files
+bun test
 ```
 
 ## Directory Structure
@@ -250,7 +272,7 @@ src/
 ├── constants.ts             # PLUGIN_ID, timeouts, backoff, TTL, file layout constants
 ├── types.ts                 # RegistryEntry / Registry / param interfaces / Error subclasses
 ├── xdg.ts                   # XDG_STATE_HOME resolution + getRegistryPath()
-├── logger.ts                # Logger helper with PLUGIN_ID tag (redacts every field, scrubs every line)
+├── logger.ts                # Logger helper with PLUGIN_ID tag (redacts fields, scrubs each line before it is written)
 ├── redact.ts                # Secret scrubbing choke point: registry, scrub, ScrubbedError, maskSecret
 ├── registry.ts              # Atomic file I/O + in-process mutex chain
 ├── fileTransport.ts         # File-based IPC: request/response file write, read, poll

@@ -1,17 +1,31 @@
 /**
- * The single scrubbing choke point for secret material.
+ * The scrubbing choke point for secret material (the relay token).
  *
- * Every secret the plugin loads (the relay token, from any source) is
- * registered here BEFORE it is validated, so even a refused value is covered.
- * Everything the plugin emits is routed through this module:
- *   - log lines        (src/logger.ts: redactValue + scrub at the sink)
- *   - error messages   (ScrubbedError / scrubError / errText)
- *   - tool outputs     (scrub / scrubOutcome at every tool return)
- *   - relay server output (responses and log lines)
- * so a registered secret does not reach a thrown message, a stack, a cause
- * chain, a JSON-serialised error, a log file, a console, or a tool result,
- * whatever code path produced the text. src/redactCallSites.test.ts
- * discovers those sites from the source and fails if one bypasses this file.
+ * The token that wins resolution on each side is registered here BEFORE it is
+ * validated (src/relay/token.ts `adoptRelayToken`), so a refused value is
+ * covered too. A registered secret is then replaced by [REDACTED] in:
+ *   - the plugin log        (src/logger.ts: redactValue on the fields, scrub on
+ *                            the finished line)
+ *   - plugin-built errors   (ScrubbedError scrubs message and cause chain at
+ *                            construction; scrubError copies a foreign error,
+ *                            as src/transport/relayFetch.ts does for fetch and
+ *                            body-reader rejections; errText renders a caught
+ *                            value as scrubbed text)
+ *   - tool outputs          (scrub / scrubOutcome at the V1 execute returns,
+ *                            scrub in the V2 toContent helper)
+ *   - the relay server's log lines, its WebSocket broadcast and snapshot
+ *     messages and its 500 error body (src/relay/server.ts), the relay CLI's
+ *     console output (src/relay/cli.ts), and error text in TUI toasts
+ *     (tui.tsx).
+ * NOT scrubbed: the relay server's HTTP data responses (/stats, /api/poll,
+ * session lists, lookups, ask results), which carry the authenticated
+ * clients' own fields plus server-assigned ids and timestamps; the question
+ * and reply text relayed between sessions; the files in the state directory
+ * other than the plugin and relay server logs; and anything the host or
+ * runtime prints itself. src/redactCallSites.test.ts discovers log sinks,
+ * error formatting, error constructions, throws, fetch calls and tool
+ * execute returns from the source and fails if one of those bypasses this
+ * module; it does not cover the other emit paths listed as scrubbed above.
  *
  * Why it exists: on Node 22, Headers.set and fetch throw a TypeError whose
  * message embeds the offending header VALUE when it is malformed (interior
@@ -27,14 +41,16 @@
  * a longer value is registered whole, with no segments.
  *
  * Bounds and eviction policy (fail closed): the registry holds at most
- * MAX_REGISTRY_ENTRIES strings and MAX_REGISTRY_CHARS characters and NEVER
- * evicts - an evicted secret would silently become leakable. A registration
+ * MAX_REGISTRY_ENTRIES strings and MAX_REGISTRY_CHARS characters and does not
+ * evict - an evicted secret would silently become leakable. A registration
  * that would exceed a bound is refused whole (nothing partial is registered)
  * with SecretRegistryFullError; the caller must fail loudly. The registry is
  * process-wide; a restart clears it.
  *
- * Belt and braces for a credential that was never registered: any
- * `Bearer <token-like run>` (any letter case) is scrubbed regardless.
+ * As a backstop for a credential that was never registered: `Bearer`
+ * (any letter case), whitespace and a run of at least MIN_SECRET_CHARS
+ * characters that holds no whitespace, quote, angle bracket, comma or
+ * semicolon is scrubbed regardless.
  *
  * Erasable TypeScript only and no imports beyond constants.ts, so the module
  * runs under Node's type stripping as well as under Bun.
@@ -62,7 +78,12 @@ const CHAIN_TRUNCATED_PLACEHOLDER = "[cause chain truncated]"
 const SEGMENT_SEPARATOR = /[\s\u0000-\u001f\u007f]+/
 const BEARER = new RegExp(`\\bBearer\\s+[^\\s"'<>,;]{${MIN_SECRET_CHARS},}`, "gi")
 
-/** Thrown when a registration would exceed the registry bounds. Its text names the bounds, never a secret. */
+/**
+ * Thrown when a registration would exceed the registry bounds. Its text names
+ * the bounds only. It extends Error, not ScrubbedError, because ScrubbedError
+ * is defined below and this message carries no caller-supplied text;
+ * adoptRelayToken converts it into a typed InvalidRelayTokenError.
+ */
 export class SecretRegistryFullError extends Error {
   constructor(maxEntries: number, maxChars: number) {
     super(
@@ -173,8 +194,10 @@ export function scrub(text: unknown): string {
 
 /**
  * The scrubbed message of a caught value: an Error's message, anything else
- * rendered as text. The one way error text enters a log line, a tool output
- * or a thrown message.
+ * rendered as text. Error text is put into log fields, tool outputs and
+ * messages through this function; src/redactCallSites.test.ts flags
+ * String(), template and `+` formatting of a caught value outside a choke
+ * call.
  */
 export function errText(err: unknown): string {
   return scrub(err instanceof Error ? err.message : textOf(err))
@@ -184,8 +207,9 @@ export function errText(err: unknown): string {
  * The masked form of a secret for human eyes: the placeholder for a secret
  * shorter than MASK_MIN_LENGTH characters (and for non-string or empty
  * input), otherwise the placeholder, `...` and the last MASK_VISIBLE_CHARS
- * characters. Counted and sliced by Unicode code points. The only code that
- * may show any part of a secret.
+ * characters. Counted and sliced by Unicode code points. The plugin's only
+ * masking function (src/redactCallSites.test.ts flags `.slice` and friends
+ * on token-like names elsewhere).
  */
 export function maskSecret(secret: unknown): string {
   if (typeof secret !== "string") return MASK_PLACEHOLDER
@@ -216,9 +240,11 @@ function copyError(err: unknown, depth: number): ScrubbedError {
 }
 
 /**
- * An Error whose message and cause chain are scrubbed at construction. Every
- * error the plugin builds extends this class (src/redactCallSites.test.ts
- * enforces it), so a secret interpolated into a message never survives.
+ * An Error whose message and cause chain are scrubbed at construction. The
+ * errors the plugin constructs outside this file extend this class
+ * (src/redactCallSites.test.ts flags a `new XError` or `extends` of anything
+ * else), so a secret registered before construction does not survive in the
+ * message or the cause chain.
  */
 export class ScrubbedError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {

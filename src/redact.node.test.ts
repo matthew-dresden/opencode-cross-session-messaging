@@ -7,7 +7,7 @@
  * This file uses only node:test / node:assert and erasable TypeScript, so it
  * runs unchanged under both runners:
  *   bun test src/redact.node.test.ts
- *   node --test src/redact.node.test.ts        (Node >= 22.18 strips types)
+ *   node --test src/redact.node.test.ts        (run on Node 22.23.2, which strips types by default)
  * Under Node it proves the scrubbing against the host's real error text;
  * under Bun it asserts the same properties over whatever the host throws.
  */

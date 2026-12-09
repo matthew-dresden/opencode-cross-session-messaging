@@ -3,8 +3,8 @@
  * holds no tests; the `.test.ts` suffix keeps it out of the published
  * tarball, like every other test-support file).
  *
- * Every secret is FABRICATED at run time from non-secret-shaped parts. No
- * fixture value is a real credential and none is committed as a literal.
+ * Every secret built here is FABRICATED at run time from non-secret-shaped
+ * parts; none is a real credential.
  */
 import { inspect } from "node:util"
 

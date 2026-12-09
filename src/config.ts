@@ -93,8 +93,8 @@ export function getRelayHistory(): string[] {
  *
  * The effective token is registered with the scrubber and shape-checked
  * (`adoptRelayToken`): a malformed token is refused whole with an
- * `InvalidRelayTokenError` naming the source, never the value, and never
- * skipped in favour of a later source.
+ * `InvalidRelayTokenError` naming the source, never the value; the refusal
+ * is not skipped in favour of a later source.
  */
 export function getRelayToken(
   env: NodeJS.ProcessEnv = process.env,

@@ -1,10 +1,11 @@
 /**
- * End-to-end secret hygiene for the relay token (and any other secret the
- * plugin loads). A relay token must never reach a thrown error (message,
- * stack, cause chain, own properties, JSON), a log line, a tool output
- * string, or the relay server's own responses and log - not whole, not as a
- * segment, and not as a leading fragment. The only key-derived text allowed
- * anywhere is the masked tail the transport-init log line carries.
+ * End-to-end secret hygiene for the relay token. These tests assert that no
+ * fragment of a fabricated relay token (the whole value, its JSON-escaped
+ * form, its segments, 8-character windows, its first and last four
+ * characters) reaches a thrown error (message, stack, cause chain, own
+ * properties, JSON), the plugin log, a tool output string, or the relay
+ * server's 500 body and log. The one allowance is the masked tail on the
+ * transport-init log line.
  *
  * Why the Node-style error texts: on Node 22, Headers.set and fetch throw a
  * message that contains the offending header VALUE; under Bun (this repo's
@@ -12,9 +13,9 @@
  * the exact Node message (see nodeHeadersError) so they are meaningful under
  * Bun, and src/redact.node.test.ts reproduces the real host error under Node.
  *
- * This file imports no redaction API: it drives the plugin the way a user
- * does (load paths, tools, transports, the relay server) and inspects
- * everything that comes out.
+ * This file imports nothing from src/redact.ts: it drives the plugin the way
+ * a user does (load paths, tools, transports, the relay server) and inspects
+ * the outputs listed above.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
@@ -458,6 +459,46 @@ describe("tool outputs: every tool, V1 and V2, scrubs a token echoed by the tran
       }
     })
   }
+
+  test("list_sessions and register_session outputs scrub a registered token carried in ordinary (non-error) fields, V1 and V2", async () => {
+    const secret = makeSecret(62)
+    // Registered through a legitimate load path.
+    process.env.RELAY_TOKEN = secret
+    expect(getRelayToken()).toBe(secret)
+    const entry = {
+      sessionId: "ses_peer",
+      summary: `peer summary ${secret}`,
+      directory: `/work/${secret}`,
+      projectId: `proj-${secret}`,
+      deviceName: `device-${secret}`,
+      registeredAt: 1,
+      updatedAt: Date.now(),
+    }
+    const transport: ITransport = {
+      ...neverUsedTransport(),
+      list: async () => [entry],
+      register: async (e) => ({ ...e, registeredAt: 1, updatedAt: Date.now() }),
+    } as ITransport
+    const ctx = { sessionID: "ses_self", directory: `/self/${secret}`, abort: new AbortController().signal } as never
+
+    const outputs: unknown[] = []
+    outputs.push(await createListSessionsTool(transport, "local-device").execute({ includeSelf: true } as never, ctx))
+    outputs.push(
+      await createRegisterSessionTool(transport, { projectId: `proj-${secret}`, serverUrl: "http://x", daemonId: "d1", deviceName: "dev" }).execute(
+        { summary: `my summary ${secret}` } as never,
+        ctx,
+      ),
+    )
+    const delegating = new DelegatingTransport(transport)
+    for (const def of buildV2Tools({ ...v2Deps(delegating), projectId: `proj-${secret}`, directory: `/self/${secret}`, deviceName: `device-${secret}` })) {
+      if (def.name === "list_sessions") outputs.push(await def.execute({ includeSelf: true }, v2Ctx()))
+      if (def.name === "register_session") outputs.push(await def.execute({ summary: `my summary ${secret}` }, v2Ctx()))
+    }
+    expect(outputs).toHaveLength(4)
+    const text = JSON.stringify(outputs)
+    expect(text).toContain("[REDACTED]")
+    assertNoSecret("tool outputs", secret, text)
+  })
 
   test("a reply that carries the token is scrubbed from the V1 and V2 ask outputs", async () => {
     const secret = makeSecret(61)

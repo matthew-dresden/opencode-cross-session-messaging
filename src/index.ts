@@ -259,8 +259,9 @@ async function wireDaemon(params: {
     } catch (err) {
       // A malformed relay token (typed InvalidRelayTokenError, never the
       // value) is refused loudly, once per distinct refusal; the live
-      // transport is left as it is and the next cycle re-checks. Nothing may
-      // escape this timer: an uncaught throw here would take the host down.
+      // transport is left as it is and the next cycle re-checks. The token
+      // check must not throw out of this timer: an uncaught throw here would
+      // take the host down.
       const refusal = errText(err)
       if (refusal !== lastTokenRefusal) {
         lastTokenRefusal = refusal

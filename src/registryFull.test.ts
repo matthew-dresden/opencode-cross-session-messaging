@@ -1,7 +1,9 @@
 /**
- * A FULL secret registry refuses new tokens, typed, at every load path and at
- * connect_relay, and never echoes the token. The registry is process-wide and
- * a full one is permanent, so the scenario runs in a child process
+ * A FULL secret registry refuses new tokens, typed, at the env load path
+ * (getRelayToken), the server resolver (resolveRelayToken), the RelayTransport
+ * constructor and connect_relay, and the refusals do not echo the token. The
+ * registry is process-wide and a full one is permanent, so the scenario runs
+ * in a child process
  * (test/registry-full-probe.ts) that fills it to MAX_REGISTRY_ENTRIES first.
  */
 import { describe, expect, test } from "bun:test"

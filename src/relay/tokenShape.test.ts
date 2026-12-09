@@ -17,6 +17,7 @@ import {
   relayTokenPath,
   relayTokenShapeReason,
   resolveRelayToken,
+  tokenSourceDescription,
 } from "./token.ts"
 
 let stateDir: string
@@ -228,5 +229,40 @@ describe("per-source trimming", () => {
       expect(refusalOf(() => adoptRelayToken(`${token}\n`, "arg")).reason).toBe("control-character")
       expect(refusalOf(() => adoptRelayToken("", "arg")).reason).toBe("too-short")
     })
+  })
+})
+
+describe("tokenSourceDescription names the source resolveRelayToken would use, trimming the same way", () => {
+  test("a --token that is only whitespace is not the source; a padded one is", () => {
+    expect(tokenSourceDescription({ token: "  tok-padded  ", env: {} })).toBe("--token option")
+    expect(tokenSourceDescription({ token: " \n ", env: { RELAY_TOKEN: "  env-tok \n" } })).toBe("RELAY_TOKEN env")
+  })
+
+  test("a whitespace-only RELAY_TOKEN falls through to the token file", () => {
+    expect(tokenSourceDescription({ env: { RELAY_TOKEN: " \t\n" } })).toBe(`token file ${relayTokenPath()}`)
+    expect(tokenSourceDescription({ env: {} })).toBe(`token file ${relayTokenPath()}`)
+  })
+})
+
+describe("a refused token is not replaced by a lower-precedence source", () => {
+  test("a malformed CROSS_SESSION_RELAY_TOKEN is refused even though RELAY_TOKEN is valid", () => {
+    process.env.CROSS_SESSION_RELAY_TOKEN = makeSecret(130, "\n")
+    process.env.RELAY_TOKEN = makeSecret(131)
+    const err = refusalOf(() => getRelayToken())
+    expect(err.source).toBe("CROSS_SESSION_RELAY_TOKEN env")
+  })
+
+  test("a malformed --token is refused even though RELAY_TOKEN is valid", () => {
+    process.env.RELAY_TOKEN = makeSecret(132)
+    const err = refusalOf(() => resolveRelayToken({ token: makeSecret(133, "\r") }))
+    expect(err.source).toBe("--token option")
+  })
+
+  test("a malformed RELAY_TOKEN is refused even though the token file holds a valid token", () => {
+    mkdirSync(getStateDir(), { recursive: true })
+    writeFileSync(relayTokenPath(), makeSecret(134))
+    process.env.RELAY_TOKEN = makeSecret(135, "\t")
+    const err = refusalOf(() => resolveRelayToken({}))
+    expect(err.source).toBe("RELAY_TOKEN env")
   })
 })

@@ -62,12 +62,15 @@ description: 通过 cross-session-messaging 插件与其他 opencode session 协
   retry the same refused URL, and do not attempt to widen the allowlist:
   no tool can change it.
 - The relay token is operator-managed (`RELAY_TOKEN` env, or the 0600 token
-  file in the state directory). It is never printed in tool output, and the
-  logs carry at most its last 4 characters (only for tokens of 16 characters
-  or more); do not ask the user to paste it into a conversation. A malformed token
-  (control characters, spaces, non-ASCII, under 8 or over 512 characters) is
-  refused whole: `connect_relay` returns a `refused` outcome naming the source
-  and a reason class such as `control-character`, never the token. Do not
+  file in the state directory). Tool outputs and logs are scrubbed of it; the
+  plugin log shows only its last 4 characters, and only for tokens of 16
+  characters or more. Do not ask the user to paste it into a conversation. A
+  malformed token (control characters, spaces, non-ASCII, under 8 or over 512
+  characters) is refused whole: `connect_relay` returns an error text of the
+  form `connect_relay error: the relay token from <source> is not a valid
+  Authorization bearer value (reason: <class>; ...)` (the V1 tool also titles
+  it `refused`), naming the source and a reason class such as
+  `control-character`, never the token. Do not
   retry with a modified value; ask the operator to fix the token source.
 - Relay activity events and the dashboard snapshot carry session ids, task
   summaries, directories, projectId, deviceName, client IPs, and timing.

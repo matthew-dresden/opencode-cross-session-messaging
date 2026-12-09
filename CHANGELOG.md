@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.1] - 2026-12-09
+
+### Fixed
+
+- scrub registered relay tokens from the plugin log, plugin-built errors, tool output and relay server output (#21)
+
 ## [1.3.0] - 2026-12-06
 
 ### Maintenance

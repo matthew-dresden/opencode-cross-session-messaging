@@ -11,6 +11,7 @@ import { PLUGIN_ID } from "./constants.ts"
 import { createEventHandler, runV2EventSubscription } from "./eventHooks.ts"
 import { initLogger, log } from "./logger.ts"
 import { errText, scrub } from "./redact.ts"
+import { tokenRefusalDetail } from "./relay/token.ts"
 import { validateRelayUrl, type RelayUrlDecision } from "./relayPolicy.ts"
 import { createAskSessionTool } from "./tools/askSession.ts"
 import { createConnectRelayTool } from "./tools/connectRelay.ts"
@@ -257,18 +258,18 @@ async function wireDaemon(params: {
     try {
       digest = relayPolicyDigest()
     } catch (err) {
-      // A malformed relay token (typed InvalidRelayTokenError, never the
-      // value) is refused loudly, once per distinct refusal; the live
-      // transport is left as it is and the next cycle re-checks. The token
-      // check must not throw out of this timer: an uncaught throw here would
-      // take the host down.
+      // A refused relay token (typed InvalidRelayTokenError, which names the
+      // source and reason, not the value) is logged when its text differs from
+      // the last one logged; a good cycle resets that memory, so a token that
+      // recovers and breaks again is logged again. The live transport is left
+      // as it is and the next cycle re-checks. This catch keeps a refused
+      // token from throwing out of the timer callback.
       const refusal = errText(err)
       if (refusal !== lastTokenRefusal) {
         lastTokenRefusal = refusal
         log.error("plugin:poller:relay-token-refused", {
           error: refusal,
-          detail:
-            "the effective relay token is malformed, so the relay policy cannot be evaluated; fix or remove the token source named in the error",
+          detail: tokenRefusalDetail(err),
         })
       }
       return

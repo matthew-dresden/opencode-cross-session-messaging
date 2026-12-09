@@ -17,6 +17,7 @@ import {
   relayTokenPath,
   relayTokenShapeReason,
   resolveRelayToken,
+  tokenRefusalDetail,
   tokenSourceDescription,
 } from "./token.ts"
 
@@ -264,5 +265,28 @@ describe("a refused token is not replaced by a lower-precedence source", () => {
     process.env.RELAY_TOKEN = makeSecret(135, "\t")
     const err = refusalOf(() => resolveRelayToken({}))
     expect(err.source).toBe("RELAY_TOKEN env")
+  })
+})
+
+describe("tokenRefusalDetail words the poller's log line by the actual refusal reason", () => {
+  test("registry-full says the registry is full, not that the token is malformed", () => {
+    const detail = tokenRefusalDetail(new InvalidRelayTokenError("RELAY_TOKEN env", "registry-full"))
+    expect(detail).toContain("registry is full")
+    expect(detail).toContain("restart the host")
+    expect(detail).not.toContain("malformed")
+  })
+
+  test("every shape reason says malformed and names the reason class", () => {
+    for (const reason of ["too-long", "control-character", "whitespace", "non-ascii", "too-short"] as const) {
+      const detail = tokenRefusalDetail(new InvalidRelayTokenError("RELAY_TOKEN env", reason))
+      expect(detail).toContain("malformed")
+      expect(detail).toContain(reason)
+    }
+  })
+
+  test("any other failure is not called a malformed token", () => {
+    const detail = tokenRefusalDetail(new Error("disk on fire"))
+    expect(detail).not.toContain("malformed")
+    expect(detail).not.toContain("disk on fire")
   })
 })

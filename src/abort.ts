@@ -1,6 +1,6 @@
 /**
  * AbortSignal utilities used by the ask_session pipeline to coordinate
- * cancellation and cleanup. Kept dependency-free for isolated unit-test.
+ * cancellation and cleanup. Its one import is ScrubbedError (./redact.ts).
  *
  * NOTE: `withAbortCleanup` is currently unused after the event-driven
  * refactor of askAndWaitForReply; kept exported since it's a
@@ -89,7 +89,14 @@ export async function withAbortCleanup<T>(
   }
 }
 
-/** The one AbortError every ask path rejects with (`err.name === "AbortError"`). */
+/**
+ * The abort rejection (`err.name === "AbortError"`) thrown by abortableSleep,
+ * withAbortCleanup, the file-transport wait (src/fileTransport.ts) and
+ * askAndWaitForReply. RelayTransport.ask rejects with a plain ScrubbedError
+ * whose message is "Aborted" and whose name is "Error", so the ask_session
+ * tool reports a relay abort as an unexpected error rather than as
+ * `aborted`.
+ */
 export class AbortError extends ScrubbedError {
   constructor() {
     super("Aborted")

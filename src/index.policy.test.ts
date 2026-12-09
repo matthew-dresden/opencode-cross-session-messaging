@@ -375,8 +375,32 @@ describe("plugin entry relay-token refusal", () => {
     const lines = logSince(offset).split("\n").filter((l) => l.includes("plugin:poller:relay-token-refused"))
     expect(lines).toHaveLength(1)
     expect(lines[0]).toContain(getRelayConfigPath())
+    expect(lines[0]).toContain("malformed (reason: control-character)")
     assertNoSecret("poller log", secret, logSince(offset))
 
     await hooks.dispose?.()
   }, 12_000)
+
+  test("the refusal is logged again when the token is fixed and then breaks again", async () => {
+    const broken = makeSecret(102, "\n")
+    const hooks = await plugin.server(makeFakeInput())
+    mkdirSync(dirname(getLogFilePath()), { recursive: true })
+    mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
+    const offset = logSize()
+    const refusals = (): number => logSince(offset).split("\n").filter((l) => l.includes("plugin:poller:relay-token-refused")).length
+    const writeToken = (token: string | null): void =>
+      writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token, allowedRelayHosts: [] }))
+
+    writeToken(broken)
+    await waitFor(() => refusals() === 1, 8000, "first refusal logged")
+    writeToken(makeSecret(103))
+    // A good token produces no refusal and resets the poller's memory of the last one.
+    await graceWindow(2500)
+    expect(refusals()).toBe(1)
+    writeToken(broken)
+    await waitFor(() => refusals() === 2, 8000, "second refusal logged after recovery")
+    assertNoSecret("poller log", broken, logSince(offset))
+
+    await hooks.dispose?.()
+  }, 25_000)
 })

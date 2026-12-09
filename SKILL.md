@@ -61,9 +61,11 @@ description: 通过 cross-session-messaging 插件与其他 opencode session 协
   refused URL returns a refusal message with a remediation path. Do not
   retry the same refused URL, and do not attempt to widen the allowlist:
   no tool can change it.
-- The relay token is operator-managed (`RELAY_TOKEN` env, or the 0600 token
-  file in the state directory). Tool outputs and logs are scrubbed of it; the
-  plugin log shows only its last 4 characters, and only for tokens of 16
+- The relay token is operator-managed. The plugin (client) resolves it from
+  the `connect_relay` token argument, `CROSS_SESSION_RELAY_TOKEN`,
+  `RELAY_TOKEN`, then the token stored in `cross-session-relay.json`; only
+  the relay server reads the 0600 token file in the state directory. Tool
+  outputs and logs are scrubbed of it; the plugin log shows only its last 4 characters, and only for tokens of 16
   characters or more. Do not ask the user to paste it into a conversation. A
   malformed token (control characters, spaces, non-ASCII, under 8 or over 512
   characters) is refused whole: `connect_relay` returns an error text of the

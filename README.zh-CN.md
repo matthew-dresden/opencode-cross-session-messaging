@@ -80,14 +80,14 @@ Session A (Daemon 1)                    Session B (Daemon 2)
   - server：`--token`，其次 `RELAY_TOKEN`，再次状态目录里 0600 的 token 文件 `cross-session-relay-token`，最后生成并持久化一个到该文件。
   - client：`connect_relay` 的 token 参数，其次 `CROSS_SESSION_RELAY_TOKEN`，再次 `RELAY_TOKEN`，最后上次 connect 写入 `cross-session-relay.json` 的 token。客户端从不生成 token。
   生成的 token 为 256 位；操作者提供的 token 应当强度相当，且 env / token 文件通道优于会暴露在本地进程列表里的 `--token`。
-- **token 内容在唯一的收口点被清除**（`src/redact.ts`）。每一侧最终生效的 token（`connect_relay` 参数、`CROSS_SESSION_RELAY_TOKEN`、`RELAY_TOKEN`、配置文件里的 token、`--token` 或 token 文件；解析中落选的来源不会被读取）都会在校验之前先登记到清除器，因此被拒绝的值也在覆盖范围内。已登记的 token 会被替换为 `[REDACTED]`（长度不超过 512 个字符的 token，其 JSON 转义形式以及最多 16 段、每段至少 8 个字符的按空白分隔的片段也同样被替换），范围如下：
+- **token 内容在唯一的收口点被清除**（`src/redact.ts`）。每一侧最终生效的 token（`connect_relay` 参数、`CROSS_SESSION_RELAY_TOKEN`、`RELAY_TOKEN`、配置文件里的 token、`--token` 或 token 文件）都会在校验之前先登记到清除器，因此被拒绝的值也在覆盖范围内。在 server 端，解析中落选的来源不会被读取；在 client 端，配置文件还会被读取以获取 relay URL 与允许列表，但其中的 `token` 字段只有在它是胜出来源时才会被登记和校验。已登记的 token 会在下列位置被替换为 `[REDACTED]`，其 JSON 转义形式也一样（长度只受登记表上限限制；短于 8 个字符的形式会被跳过）；长度不超过 512 个字符的 token 还会替换最多 16 个、每段至少 8 个字符的片段（按空白和控制字符切分后剩下的部分），每个片段的 JSON 转义形式同样被替换：
   - 插件日志：字段先被脱敏（字符串、键、带堆栈和 `cause` 链的 `Error` 对象），写入前每一行成品再被清除一次；
   - 插件在 `src/redact.ts` 之外构造的错误（它们都是 `ScrubbedError` 的子类，消息和 `cause` 链在构造时就被清除），以及 relay 传输层里由 `fetch` 和响应体读取器拒绝抛出的错误（`src/transport/relayFetch.ts` 把它们替换为已清除的副本：消息、名称、堆栈、`cause` 链）；
   - 工具输出文本，V1 与 V2，包括 `ask_session` 的回复；
   - relay 服务器的日志行、WebSocket 广播与快照消息及其 500 错误响应体；relay CLI 的控制台输出；以及 TUI 提示框里显示的错误文本。
 
-  不在清除范围内：relay 服务器的 HTTP 数据响应（`/stats`、`/api/poll`、session 列表、查询、提问结果），它们携带已认证客户端自己的字段以及服务器分配的 id 和时间戳；session 之间转发的提问与回复文本；状态目录中除插件日志和 relay 服务器日志之外的文件；以及宿主或运行时自己打印的内容。`src/redactCallSites.test.ts` 会从源码中发现日志出口、错误格式化、错误构造、throw、`fetch` 调用和工具 `execute` 的返回点，只要有一处绕过收口点就会失败。作为兜底，`Bearer`（不分大小写）后接空白，再接至少 `MIN_SECRET_CHARS`（8）个字符的连续串（其中不含空白、`"`、`'`、`<`、`>`、`,`、`;`），即使该 token 从未登记也会被清除。这很重要，因为在 Node 22 上 `Headers.set` 与 `fetch` 抛出的错误消息会包含格式错误的 header 值（Bun 则不会）。保证范围是“已登记的 token 与 Bearer token”，而非“任何看起来像密钥的文本”。无法脱敏的日志行会写成 `[fields dropped: redaction failed]`，而不是用原始对象代替。
-  - **格式错误的 token 在加载时整体拒绝**，抛出带类型的 `InvalidRelayTokenError`，消息只点名来源（例如 `RELAY_TOKEN env`、`config file <path> (field "token")`、`connect_relay token argument`、`--token option`）与原因类别，绝不包含值；被拒绝的 token 不会被丢弃、被默认值替代，也不会被后面的来源顶替。唯一的规范化是部分来源一直以来就有的两端空白裁剪（见下表）。token 必须是可见 ASCII（`0x21`-`0x7E`），长度至少 `MIN_SECRET_CHARS`（8）、至多 `MAX_RELAY_TOKEN_CHARS`（512）。原因类别按检查顺序为：`registry-full`（最先检查，因为 token 在检查形状之前就已登记；长于整个登记表预算的值同样按此报告）；`too-long`；`control-character`（低于 `0x20` 或 `0x7f`：NUL、CR、LF、TAB、DEL）；`whitespace`（空格）；`non-ascii`；`too-short`（清除器忽略更短的值，因此这样的 token 被拒绝，而不是留下无法清除的值）。插件初始化、`connect_relay` 工具、relay 服务器启动、`RelayTransport` 构造函数与配置持久化（`writeRelayUrl`）都应用该规则。插件初始化即使没有保存 relay URL 也会读取生效的 token，因此环境变量或配置文件里的 token 格式错误时，插件初始化会以带类型的 `InvalidRelayTokenError` 失败而不是启动；运行期间配置里出现格式错误的 token 时，每种不同的拒绝只记录一次（`plugin:poller:relay-token-refused`），当前传输保持不变。8-15 个字符的 token 仍被接受；`connect_relay` 与 relay 服务器启动会给出原有的弱 token 警告。
+  不在清除范围内：relay 服务器的 HTTP 数据响应，即 `/stats`（每台设备的 peer 数量）、`/api/poll`（排队等待该轮询客户端的消息）以及 `/api/*` 的 POST 响应（注册与注销结果、session 列表、查询、提问结果），它们包含客户端注册或发送的数据以及服务器生成的字段；session 之间转发的提问与回复文本；状态目录中除插件日志和 relay 服务器日志之外的文件；以及宿主或运行时自己打印的内容。`src/redactCallSites.test.ts`（位于仓库中，不在 npm 包内）会从源码中发现日志出口、错误格式化、错误构造、throw、`fetch` 调用和工具 `execute` 的返回点，只要有一处绕过收口点就会失败。作为兜底，`Bearer`（不分大小写）后接空白，再接至少 `MIN_SECRET_CHARS`（8）个字符的连续串（其中不含空白、`"`、`'`、`<`、`>`、`,`、`;`），即使该 token 从未登记也会被清除。这很重要，因为在 Node 22 上 `Headers.set` 与 `fetch` 抛出的错误消息会包含格式错误的 header 值（Bun 则不会）。保证范围是“已登记的 token 与 Bearer token”，而非“任何看起来像密钥的文本”。无法脱敏的日志行会写成 `[fields dropped: redaction failed]`，而不是用原始对象代替。
+  - **格式错误的 token 在加载时整体拒绝**，清除器无法接收的 token 也同样被拒绝，抛出带类型的 `InvalidRelayTokenError`，消息只点名来源（例如 `RELAY_TOKEN env`、`config file <path> (field "token")`、`connect_relay token argument`、`--token option`）与原因类别，绝不包含值；被拒绝的 token 不会被丢弃、被默认值替代，也不会被后面的来源顶替。唯一的规范化是部分来源一直以来就有的两端空白裁剪（见下表）。token 必须是可见 ASCII（`0x21`-`0x7E`），长度至少 `MIN_SECRET_CHARS`（8）、至多 `MAX_RELAY_TOKEN_CHARS`（512）。原因类别按检查顺序为：`registry-full`（不是形状问题：登记表已满时，格式正确的 token 也会这样被拒绝；它最先检查，因为 token 在检查形状之前就已登记，长于整个登记表预算的值同样按此报告）；`too-long`；`control-character`（低于 `0x20` 或 `0x7f`：NUL、CR、LF、TAB、DEL）；`whitespace`（空格）；`non-ascii`；`too-short`（清除器忽略更短的值，因此这样的 token 被拒绝，而不是留下无法清除的值）。插件初始化、`connect_relay` 工具、relay 服务器启动、`RelayTransport` 构造函数与配置持久化（`writeRelayUrl`）都应用该规则。插件初始化即使没有保存 relay URL 也会读取生效的 token，因此环境变量或配置文件里的 token 被拒绝时，插件初始化会以带类型的 `InvalidRelayTokenError` 失败而不是启动。运行期间配置轮询器发现 token 被拒绝时，只要拒绝文本与上一次记录的不同就会记录（`plugin:poller:relay-token-refused`，detail 会点明原因类别：格式错误或登记表已满）；没有拒绝的轮询周期会重置这一记忆，因此 token 恢复后再次出错会被再次记录。当前传输保持不变。8-15 个字符的 token 仍被接受；`connect_relay` 与 relay 服务器启动会给出原有的弱 token 警告。
 
     各来源的实际规则：
 
@@ -158,7 +158,7 @@ bun test
 ## 目录结构
 
 ```
-src/
+src/                         # 不完整：relay/、transport/、config.ts、relayPolicy.ts 等未列出
 ├── index.ts                 # 入口——PluginModule 默认导出
 ├── constants.ts             # PLUGIN_ID、超时、退避、TTL、文件布局常量
 ├── types.ts                 # RegistryEntry / Registry / 参数接口 / Error 子类
@@ -170,7 +170,7 @@ src/
 ├── inbox.ts                 # InboxWatcher——轮询 messages/ 目录，处理入站请求
 ├── askAndWaitForReply.ts    # 发送 prompt + 轮询 assistant 回复（通过 SDK）
 ├── eventHooks.ts            # session.deleted 事件处理器工厂
-├── abort.ts                 # AbortSignal 工具（abortableSleep、withAbortCleanup）
+├── abort.ts                 # AbortSignal 工具（abortableSleep、withAbortCleanup、AbortError）
 └── tools/
     ├── registerSession.ts   # 工具：register_session
     ├── listSessions.ts      # 工具：list_sessions
@@ -195,6 +195,8 @@ index.ts
 ├── redact.ts                → constants.ts
 └── constants.ts（叶节点）
 ```
+
+此图并不完整：它只画出了文件 IPC 路径（`relay/`、`transport/`、`config.ts`、`relayPolicy.ts` 与 V2 模块未画出）。`src/redact.ts` 还被 `abort.ts`、`eventHooks.ts`、`inbox.ts`、`index.ts`、`registry.ts`、`types.ts`、`v2Tools.ts`、`xdg.ts`、四个工具、`relay/cli.ts`、`relay/server.ts`、`relay/token.ts`、`transport/delegating.ts`、`transport/relay.ts`、`transport/relayFetch.ts` 与 `tui.tsx` 引用；`config.ts` 引用 `relay/token.ts`。
 
 ## 已知限制
 

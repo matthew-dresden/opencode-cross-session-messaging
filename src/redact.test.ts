@@ -80,7 +80,7 @@ describe("maskSecret", () => {
     }
   })
 
-  test("everything below the minimum reveals nothing, including the old 8-character exposure", () => {
+  test("everything below the minimum reveals nothing (an 8-character secret included)", () => {
     for (const chars of [1, 4, 7, 8, 12, MASK_MIN_LENGTH - 1]) {
       expect(maskSecret(secretOfLength(chars))).toBe(MASK_PLACEHOLDER)
     }

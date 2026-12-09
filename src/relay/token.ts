@@ -38,7 +38,7 @@ import { getStateDir } from "../xdg.ts"
 
 export const RELAY_TOKEN_FILENAME = "cross-session-relay-token"
 
-/** Tokens shorter than this trigger a loud (never-blocking) warning. */
+/** Tokens of MIN_SECRET_CHARS or more but shorter than this are accepted with a loud warning (shorter ones are refused). */
 export const MIN_RECOMMENDED_TOKEN_CHARS = 16
 
 /** True for operator-supplied tokens below the recommended length. Generated tokens (256-bit) never qualify. */
@@ -89,6 +89,21 @@ export function relayTokenShapeReason(token: string): RelayTokenRefusalReason | 
   if (/[^\u0021-\u007e]/.test(token)) return "non-ascii"
   if (token.length < MIN_SECRET_CHARS) return "too-short"
   return null
+}
+
+/**
+ * The operator-facing detail the config poller logs next to a refusal, worded
+ * by the actual reason: a full registry is not a malformed token, and any
+ * other failure is not called one either. Never includes caller text.
+ */
+export function tokenRefusalDetail(err: unknown): string {
+  if (err instanceof InvalidRelayTokenError) {
+    if (err.reason === "registry-full") {
+      return "the secret registry is full, so the effective relay token cannot be registered and the relay policy cannot be evaluated; restart the host to clear it"
+    }
+    return `the effective relay token is malformed (reason: ${err.reason}), so the relay policy cannot be evaluated; fix or remove the token source named in the error`
+  }
+  return "the relay policy could not be evaluated; see the error field"
 }
 
 /**

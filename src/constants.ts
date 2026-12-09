@@ -70,7 +70,7 @@ export const SESSION_DISCOVERY_MS = 10_000
  */
 export const MIN_SECRET_CHARS = 8
 
-/** At most this many whitespace/control-separated segments of one secret are registered. */
+/** At most this many segments (pieces split on whitespace and control characters, each at least MIN_SECRET_CHARS long) of one secret are registered. */
 export const MAX_SEGMENTS_PER_SECRET = 16
 
 /**
@@ -81,7 +81,7 @@ export const MAX_SEGMENTS_PER_SECRET = 16
 export const MAX_REGISTRY_ENTRIES = 4096
 export const MAX_REGISTRY_CHARS = 1_048_576
 
-/** The longest relay token accepted at load; a longer value is refused (reason `too-long`) and registered whole, without segments. */
+/** The longest relay token accepted at load; a longer value is refused (reason `too-long`) and registered whole (with its JSON-escaped form), without segments. */
 export const MAX_RELAY_TOKEN_CHARS = 512
 
 /**

@@ -90,9 +90,10 @@ export async function connectRelayCore(
         ? (getRelayToken() ?? undefined)
         : adoptRelayToken(token, TOKEN_ARGUMENT_SOURCE)
     let weakNotice = ""
-    // Weak-token warning (W1-U2c item G): a short explicit/env/config token
-    // is warned about loudly but still used (never warn-then-refuse).
-    // Generated 256-bit tokens never qualify; the token value is never logged.
+    // Weak-token warning (W1-U2c item G): an explicit/env/config token of
+    // MIN_SECRET_CHARS to MIN_RECOMMENDED_TOKEN_CHARS - 1 characters is used
+    // with this warning; a shorter one was already refused by adoptRelayToken
+    // (reason `too-short`). The warning text does not include the token.
     if (effectiveToken !== undefined && isWeakRelayToken(effectiveToken)) {
       log.warn("connect_relay:weak-token", {
         detail: `token is shorter than ${MIN_RECOMMENDED_TOKEN_CHARS} chars; generated tokens are 256-bit; prefer the env or token-file channels over short shared secrets`,

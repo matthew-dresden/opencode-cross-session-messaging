@@ -86,10 +86,11 @@ export class RelayServer {
   start(): void {
     if (this.server) return
     this.token = resolveRelayToken({ token: this.tokenOption })
-    // Weak-token warning (W1-U2c item G): a short operator-supplied token is
-    // warned about loudly at startup but still accepted (never
-    // warn-then-refuse). Generated tokens are 256-bit and never qualify.
-    // The token value itself is never logged.
+    // Weak-token warning (W1-U2c item G): an operator-supplied token of
+    // MIN_SECRET_CHARS to MIN_RECOMMENDED_TOKEN_CHARS - 1 characters is
+    // accepted with this warning; a shorter one was already refused by
+    // resolveRelayToken (reason `too-short`). Generated tokens are 256-bit and
+    // never qualify. The warning text does not include the token.
     if (isWeakRelayToken(this.token)) {
       this.writeLog({
         level: "warn",

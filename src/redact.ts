@@ -32,13 +32,17 @@
  * newline, CR, NUL, ...). Under Bun the host error carries no value, so the
  * plugin cannot rely on the runtime to keep the token out of its own errors.
  *
- * What is registered for each secret: the value itself, its JSON-escaped form
- * (how a serialised log line carries control characters), and up to
- * MAX_SEGMENTS_PER_SECRET whitespace/control-separated segments of at least
- * MIN_SECRET_CHARS characters (a malformed value echoed by a runtime may be
- * split or re-wrapped, but each long piece is still recognisable). A caller
- * that already knows a value is over its length cap passes maxSegmentedChars:
- * a longer value is registered whole, with no segments.
+ * What is registered for each secret (a form shorter than MIN_SECRET_CHARS
+ * is skipped): the value itself and its JSON-escaped form (how a serialised
+ * log line carries control characters), at any length the registry bounds
+ * allow; and, unless the
+ * value is longer than the caller's maxSegmentedChars, up to
+ * MAX_SEGMENTS_PER_SECRET segments of at least MIN_SECRET_CHARS characters,
+ * each with its own JSON-escaped form. Segments are the pieces left when the
+ * value is split on runs of whitespace and control characters (a malformed
+ * value echoed by a runtime may be split or re-wrapped, but each long piece is
+ * still recognisable). A longer value is registered whole, with its
+ * JSON-escaped form and no segments.
  *
  * Bounds and eviction policy (fail closed): the registry holds at most
  * MAX_REGISTRY_ENTRIES strings and MAX_REGISTRY_CHARS characters and does not
@@ -52,8 +56,8 @@
  * characters that holds no whitespace, quote, angle bracket, comma or
  * semicolon is scrubbed regardless.
  *
- * Erasable TypeScript only and no imports beyond constants.ts, so the module
- * runs under Node's type stripping as well as under Bun.
+ * Erasable TypeScript only; the only imports are node:util and constants.ts,
+ * so the module runs under Node's type stripping as well as under Bun.
  */
 import { types } from "node:util"
 import {

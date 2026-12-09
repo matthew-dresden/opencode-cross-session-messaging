@@ -97,11 +97,16 @@ registry, request/response, relay-config, and token files are owner-only
 - **Token material is scrubbed at one choke point** (`src/redact.ts`).
   The token that wins resolution on each side (the `connect_relay` argument,
   `CROSS_SESSION_RELAY_TOKEN`, `RELAY_TOKEN`, the config-file token,
-  `--token` or the token file; a source that loses resolution is not read)
-  is registered with the scrubber before it is validated, so a refused value
-  is covered too. A registered token is replaced by `[REDACTED]` (a token of
-  up to 512 characters also in its JSON-escaped form and in up to 16
-  whitespace-separated segments of 8 or more characters) in:
+  `--token` or the token file) is registered with the scrubber before it is
+  validated, so a refused value is covered too. On the server a source that
+  loses resolution is not read. On the client the config file is also read
+  for the relay URL and the allowlist, but its `token` field is registered
+  and validated only when it is the winning source. A registered token is
+  replaced by `[REDACTED]` in the places below, as is its JSON-escaped form
+  (at any length the registry bounds allow; a form shorter than 8 characters is skipped) and, for a
+  token of up to 512 characters, up to 16 segments of 8 or more characters
+  (the pieces left after splitting on whitespace and control characters),
+  each also in its JSON-escaped form:
   - the plugin log: fields are redacted (strings, keys, `Error` objects with
     their stack and `cause` chain) and each finished line is scrubbed again
     before it is written;
@@ -115,15 +120,17 @@ registry, request/response, relay-config, and token files are owner-only
     messages and its 500 error body; the relay CLI's console output; and the
     error text shown in TUI toasts.
 
-  Not scrubbed: the relay server's HTTP data responses (`/stats`,
-  `/api/poll`, session lists, lookups, ask results), which carry the
-  authenticated clients' own fields plus server-assigned ids and
-  timestamps; the question and reply text relayed between sessions; the
-  files in the state directory other than the plugin and relay server logs;
-  and anything the host or runtime prints itself. `src/redactCallSites.test.ts` discovers the log
-  sinks, error formatting, error constructions, throws, `fetch` calls and
-  tool `execute` returns in the source and fails if one bypasses the choke
-  point. As a backstop, `Bearer` (any letter case), whitespace and then a
+  Not scrubbed: the relay server's HTTP data responses, namely `/stats`
+  (per-device peer counts), `/api/poll` (the messages queued for the polling
+  client) and the `/api/*` POST replies (register and unregister results,
+  session lists, lookups, ask results), which contain what clients
+  registered or sent plus server-generated fields; the question and reply
+  text relayed between sessions; the files in the state directory other than
+  the plugin and relay server logs; and anything the host or runtime prints
+  itself. `src/redactCallSites.test.ts` (it lives in the repository, not in
+  the npm package) discovers the log sinks, error formatting, error
+  constructions, throws, `fetch` calls and tool `execute` returns in the
+  source and fails if one bypasses the choke point. As a backstop, `Bearer` (any letter case), whitespace and then a
   run of at least `MIN_SECRET_CHARS` (8) characters, none of them
   whitespace, `"`, `'`, `<`, `>`, `,` or `;`, is scrubbed even when that
   token was never registered. This matters because on Node 22 `Headers.set`
@@ -132,7 +139,8 @@ registry, request/response, relay-config, and token files are owner-only
   not "any secret-looking text". A log line whose fields cannot be redacted
   is written with `[fields dropped: redaction failed]` instead, not from the
   raw object.
-  - **Malformed tokens are refused whole** at load with a typed
+  - **Malformed tokens are refused whole** at load, and a token the scrubber
+    cannot take is refused the same way, with a typed
     `InvalidRelayTokenError` whose message names the source (for example
     `RELAY_TOKEN env`, `config file <path> (field "token")`,
     `connect_relay token argument`, `--token option`) and a reason class,
@@ -142,20 +150,24 @@ registry, request/response, relay-config, and token files are owner-only
     A token must be visible ASCII (`0x21`-`0x7E`), at least
     `MIN_SECRET_CHARS` (8) and at most `MAX_RELAY_TOKEN_CHARS` (512)
     characters. Reason classes, in the order they are checked:
-    `registry-full` (checked first, because the token is registered before
-    its shape is checked; a value longer than the whole registry budget is
-    reported this way too); `too-long`; `control-character` (below `0x20` or
+    `registry-full` (not a shape problem: a well-formed token is refused this
+    way when the scrubber registry is full; it is checked first, because the
+    token is registered before its shape is checked, and a value longer than
+    the whole registry budget is reported this way too); `too-long`; `control-character` (below `0x20` or
     `0x7f`: NUL, CR, LF, TAB, DEL); `whitespace` (a space); `non-ascii`;
     `too-short` (the scrubber ignores anything shorter, so such a token is
     refused rather than left unscrubbable). Plugin init, the `connect_relay`
     tool, the relay server start, the `RelayTransport` constructor and the
     config persistence (`writeRelayUrl`) apply it.
     Plugin init reads the effective token even when no relay URL is stored,
-    so a malformed token in the environment or the config file makes plugin
-    init fail with the typed `InvalidRelayTokenError` instead of starting; a
-    malformed token appearing in the config while the daemon runs is logged
-    once per distinct refusal (`plugin:poller:relay-token-refused`) and the
-    live transport is left unchanged. Tokens of 8-15 characters are still
+    so a refused token in the environment or the config file makes plugin
+    init fail with the typed `InvalidRelayTokenError` instead of starting. A
+    token the config poller finds refused while the daemon runs is logged
+    (`plugin:poller:relay-token-refused`, with a detail that names the reason
+    class: malformed, or registry full) whenever its refusal text differs from
+    the last one logged; a poll cycle without a refusal resets that, so a
+    token that recovers and breaks again is logged again. The live transport
+    is left unchanged. Tokens of 8-15 characters are still
     accepted; `connect_relay` and the relay server start give them the
     existing weak-token warning.
 
@@ -264,7 +276,7 @@ bun test
 ## Directory Structure
 
 ```
-src/
+src/                         # partial: relay/, transport/, config.ts, relayPolicy.ts and others are not listed
 ├── index.ts                 # Entry — dual-shape default export (V1 server() + V2 setup())
 ├── v2types.ts               # Minimal structural types for the V2 plugin context
 ├── v2Tools.ts               # V2 tool definitions (ctx.tool.transform / JSON Schema)
@@ -279,7 +291,7 @@ src/
 ├── inbox.ts                 # InboxWatcher — polls messages/ directory, processes inbound requests
 ├── askAndWaitForReply.ts    # Send prompt + poll for assistant reply
 ├── eventHooks.ts            # session.deleted handling: V1 hook factory + V2 subscription loop
-├── abort.ts                 # AbortSignal utilities (abortableSleep, withAbortCleanup)
+├── abort.ts                 # AbortSignal utilities (abortableSleep, withAbortCleanup, AbortError)
 └── tools/
     ├── registerSession.ts   # Tool: register_session (core shared by V1/V2 shapes)
     ├── listSessions.ts      # Tool: list_sessions (core shared by V1/V2 shapes)
@@ -305,6 +317,8 @@ index.ts
 ├── redact.ts                → constants.ts
 └── constants.ts (leaf node)
 ```
+
+This graph is partial: it draws the file-IPC path only (`relay/`, `transport/`, `config.ts`, `relayPolicy.ts` and the V2 modules are not drawn). `src/redact.ts` is also imported by `abort.ts`, `eventHooks.ts`, `inbox.ts`, `index.ts`, `registry.ts`, `types.ts`, `v2Tools.ts`, `xdg.ts`, the four tools, `relay/cli.ts`, `relay/server.ts`, `relay/token.ts`, `transport/delegating.ts`, `transport/relay.ts`, `transport/relayFetch.ts` and `tui.tsx`; `config.ts` imports `relay/token.ts`.
 
 ## Known Limitations
 

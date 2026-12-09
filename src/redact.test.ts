@@ -310,7 +310,7 @@ describe("redactValue", () => {
     assertNoSecret("redactValue plain", secret, out)
   })
 
-  test("turns an Error into a plain object whose depth-3 cause keeps its TypeError name, with the registered secret absent from the serialised result", () => {
+  test("turns an Error with a cause chain of three errors into a plain object whose bottom error keeps its TypeError name, with the registered secret absent from the serialised result", () => {
     const secret = makeSecret(10, "\n")
     registerSecret(secret)
     const err = new Error(`top ${secret}`, {
@@ -392,7 +392,7 @@ describe("ScrubbedError", () => {
 })
 
 describe("scrubError", () => {
-  test("copies a foreign error with scrubbed message, name, stack and cause chain", () => {
+  test("copies a foreign error: message, stack and cause chain carry no fragment of the secret, and the TypeError name is kept", () => {
     const secret = makeSecret(15, "\n")
     registerSecret(secret)
     const foreign = nodeHeadersError(`Bearer ${secret}`)

@@ -274,10 +274,11 @@ export class ScrubbedError extends Error {
  * the name, the stack and a string code through scrub(), and copies the cause
  * chain the same way; other own properties are dropped. The chain is cut once
  * its depth exceeds MAX_REDACT_DEPTH. Tests: src/redact.test.ts "copies a
- * foreign error with scrubbed message, name, stack and cause chain" puts the
- * secret in the message, an extra property and the cause messages and asserts
- * its absence from the artifacts of the copy; no test puts a secret in the
- * name or in the code.
+ * foreign error: message, stack and cause chain carry no fragment of the
+ * secret, and the TypeError name is kept" puts the secret in the message, an
+ * extra property and the cause messages and asserts its absence from the
+ * artifacts of the copy; no scrubError test puts a secret in the name or the
+ * code.
  */
 export function scrubError(err: unknown): Error {
   return copyError(err, 0)

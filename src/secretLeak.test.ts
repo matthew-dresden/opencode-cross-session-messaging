@@ -414,7 +414,7 @@ function v2Ctx(): Parameters<ReturnType<typeof buildV2Tools>[number]["execute"]>
 
 describe("tool outputs: the four tools, V1 and V2, scrub a token echoed by the transport", () => {
   for (const hostile of HOSTILE_CASES) {
-    test(`${hostile.name}: register_session, list_sessions, ask_session (lookup and ask failures) and connect_relay outputs`, async () => {
+    test(`${hostile.name}: register_session, list_sessions, ask_session (ask failures) and connect_relay outputs`, async () => {
       const secret = makeSecret(60)
       // Lookup works for the ask tool's second stage; the other paths are hostile.
       const harness = installFetch(hostile, secret, new Set(["/api/lookup"]))

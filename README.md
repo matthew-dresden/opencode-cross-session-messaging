@@ -198,10 +198,10 @@ registry, request/response, relay-config, and token files are owner-only
     Plugin init reads the effective token even when no relay URL is stored,
     so a refused token in the environment or the config file makes plugin
     init throw the typed `InvalidRelayTokenError`. Where it throws depends on
-    the stored URL: with a stored relay URL that passes the relay policy, the
-    throw comes from reading the token (`getRelayToken()`) before the
-    file-IPC inbox watcher is started; with no stored URL, or one the policy
-    refuses, the inbox watcher (a timer) has already been started when the
+    the relay URL: with a relay URL (stored or from `CROSS_SESSION_RELAY_URL`)
+    that passes policy, the throw comes from reading the token
+    (`getRelayToken()`) before the file-IPC inbox watcher is started; with no
+    relay URL, or one the policy refuses, the inbox watcher (a timer) has already been started when the
     policy digest reads the token and throws, and no code disposes it. The
     test `init refuses a malformed stored token with a typed error naming the
     config file, without echoing it` pins the throw for the no-URL case; the

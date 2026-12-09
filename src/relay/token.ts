@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto"
 import * as nodeFs from "node:fs"
 import { dirname, join } from "node:path"
+import { MAX_RELAY_TOKEN_CHARS, MIN_SECRET_CHARS } from "../constants.ts"
+import { registerSecret, ScrubbedError, SecretRegistryFullError } from "../redact.ts"
 import { getStateDir } from "../xdg.ts"
 
 /**
@@ -14,6 +16,13 @@ import { getStateDir } from "../xdg.ts"
  *
  * The token value is NEVER logged: callers print only the file path or the
  * source descriptor (`tokenSourceDescription`).
+ *
+ * Every token, from every source, goes through `adoptRelayToken`: it is
+ * registered with the scrubber (src/redact.ts) BEFORE it is validated, so
+ * even a refused value never reaches an error, a log or a tool output, and a
+ * malformed value is refused whole with a typed `InvalidRelayTokenError`
+ * (names the source and a reason class, never the value). Nothing is
+ * normalised, dropped or defaulted.
  */
 
 export const RELAY_TOKEN_FILENAME = "cross-session-relay-token"
@@ -24,6 +33,68 @@ export const MIN_RECOMMENDED_TOKEN_CHARS = 16
 /** True for operator-supplied tokens below the recommended length. Generated tokens (256-bit) never qualify. */
 export function isWeakRelayToken(token: string): boolean {
   return token.trim().length < MIN_RECOMMENDED_TOKEN_CHARS
+}
+
+/** Why a relay token is refused; `registry-full` means the scrubber cannot take it (see src/redact.ts bounds). */
+export type RelayTokenRefusalReason =
+  | "too-long"
+  | "control-character"
+  | "whitespace"
+  | "non-ascii"
+  | "too-short"
+  | "registry-full"
+
+/**
+ * Typed refusal of a malformed relay token. The message names the source and
+ * the reason class only; the token text is never echoed.
+ */
+export class InvalidRelayTokenError extends ScrubbedError {
+  readonly source: string
+  readonly reason: RelayTokenRefusalReason
+
+  constructor(source: string, reason: RelayTokenRefusalReason) {
+    super(
+      `the relay token from ${source} is not a valid Authorization bearer value (reason: ${reason}; the value is never echoed); fix or re-derive it`,
+    )
+    this.name = "InvalidRelayTokenError"
+    this.source = source
+    this.reason = reason
+  }
+}
+
+/**
+ * Why a relay token shape is unacceptable, or null when it is fine. Reason
+ * classes in precedence order: too-long (over MAX_RELAY_TOKEN_CHARS);
+ * control-character (anything below 0x20 or 0x7f: NUL, CR, LF, TAB, DEL);
+ * whitespace (a space); non-ascii (above 0x7e); too-short (below
+ * MIN_SECRET_CHARS: the scrubber ignores anything shorter, so such a token
+ * is refused rather than left unscrubbable). A valid token is visible ASCII
+ * (0x21-0x7e).
+ */
+export function relayTokenShapeReason(token: string): RelayTokenRefusalReason | null {
+  if (token.length > MAX_RELAY_TOKEN_CHARS) return "too-long"
+  if (/[\u0000-\u001f\u007f]/.test(token)) return "control-character"
+  if (token.includes(" ")) return "whitespace"
+  if (/[^\u0021-\u007e]/.test(token)) return "non-ascii"
+  if (token.length < MIN_SECRET_CHARS) return "too-short"
+  return null
+}
+
+/**
+ * The single entry for a relay token: register it with the scrubber, then
+ * refuse it whole (InvalidRelayTokenError naming `source`) when it is
+ * malformed. Returns the token unchanged.
+ */
+export function adoptRelayToken(token: string, source: string): string {
+  try {
+    registerSecret(token, { maxSegmentedChars: MAX_RELAY_TOKEN_CHARS })
+  } catch (err) {
+    if (err instanceof SecretRegistryFullError) throw new InvalidRelayTokenError(source, "registry-full")
+    throw err
+  }
+  const reason = relayTokenShapeReason(token)
+  if (reason !== null) throw new InvalidRelayTokenError(source, reason)
+  return token
 }
 
 /**
@@ -70,15 +141,15 @@ export function resolveRelayToken(
   const env = opts.env ?? process.env
 
   const explicit = opts.token?.trim()
-  if (explicit) return explicit
+  if (explicit) return adoptRelayToken(explicit, "--token option")
 
   const fromEnv = env.RELAY_TOKEN?.trim()
-  if (fromEnv) return fromEnv
+  if (fromEnv) return adoptRelayToken(fromEnv, "RELAY_TOKEN env")
 
   const path = relayTokenPath()
   if (nodeFs.existsSync(path)) {
     const fromFile = nodeFs.readFileSync(path, "utf8").trim()
-    if (fromFile) return fromFile
+    if (fromFile) return adoptRelayToken(fromFile, `token file ${path}`)
   }
 
   const generated = randomBytes(32).toString("base64url")
@@ -103,5 +174,5 @@ export function resolveRelayToken(
     }
     throw err
   }
-  return generated
+  return adoptRelayToken(generated, `generated token file ${path}`)
 }

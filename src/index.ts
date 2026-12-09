@@ -10,6 +10,7 @@ import {
 import { PLUGIN_ID } from "./constants.ts"
 import { createEventHandler, runV2EventSubscription } from "./eventHooks.ts"
 import { initLogger, log } from "./logger.ts"
+import { errText, scrub } from "./redact.ts"
 import { validateRelayUrl, type RelayUrlDecision } from "./relayPolicy.ts"
 import { createAskSessionTool } from "./tools/askSession.ts"
 import { createConnectRelayTool } from "./tools/connectRelay.ts"
@@ -108,7 +109,7 @@ async function wireDaemon(params: {
       log.error("plugin:init:relay-refused", {
         relayUrl,
         code: decision.code,
-        reason: decision.message,
+        reason: scrub(decision.message),
         detail:
           "stored relay URL failed the relay policy (https-default + operator allowlist); staying on file IPC until the operator fixes the config or calls connect_relay; the config poller re-evaluates on every policy-input change (relay URL, allowlist, token)",
       })
@@ -143,6 +144,7 @@ async function wireDaemon(params: {
   let generation = 0
   let switching = false
   let lastRefusalSignature: string | null = null
+  let lastTokenRefusal: string | null = null
 
   /** Marker kind of the live inner transport ("relay" for RelayTransport). */
   function liveInnerKind(): string | undefined {
@@ -198,7 +200,7 @@ async function wireDaemon(params: {
             log.warn("plugin:poller:relay-refused", {
               url: currentUrl,
               code: decision.code,
-              reason: decision.message,
+              reason: scrub(decision.message),
               detail:
                 "policy inputs changed but the relay URL still fails the policy (https-default + operator allowlist); fix the config or call connect_relay",
             })
@@ -238,7 +240,7 @@ async function wireDaemon(params: {
     } catch (err) {
       log.warn("config:relay-connect-fail", {
         url: currentUrl,
-        error: err instanceof Error ? err.message : String(err),
+        error: errText(err),
       })
       // Re-arm so the next cycle retries this evaluation instead of
       // swallowing the change.
@@ -251,7 +253,26 @@ async function wireDaemon(params: {
   const configPoller = setInterval(() => {
     if (switching) return
     const currentUrl = getRelayUrl()
-    const digest = relayPolicyDigest()
+    let digest: string
+    try {
+      digest = relayPolicyDigest()
+    } catch (err) {
+      // A malformed relay token (typed InvalidRelayTokenError, never the
+      // value) is refused loudly, once per distinct refusal; the live
+      // transport is left as it is and the next cycle re-checks. Nothing may
+      // escape this timer: an uncaught throw here would take the host down.
+      const refusal = errText(err)
+      if (refusal !== lastTokenRefusal) {
+        lastTokenRefusal = refusal
+        log.error("plugin:poller:relay-token-refused", {
+          error: refusal,
+          detail:
+            "the effective relay token is malformed, so the relay policy cannot be evaluated; fix or remove the token source named in the error",
+        })
+      }
+      return
+    }
+    lastTokenRefusal = null
     // Digest gate with a generation bypass: skip when nothing changed,
     // except when a tool connect bumped the generation (W1-U2d amendment).
     if (digest === lastDigest && generation === 0) return

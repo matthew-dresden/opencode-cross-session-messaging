@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { PluginInput } from "@opencode-ai/plugin"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import plugin from "./index.ts"
 import { getRelayConfigPath, setAllowedRelayHosts, writeRelayUrl } from "./config.ts"
+import { getLogFilePath } from "./logger.ts"
+import { assertNoSecret, errorArtifacts, makeSecret } from "./secretFixtures.test.ts"
 
 /**
  * Plugin-entry policy wiring (security remediation 2026-11, AzDO #2849).
@@ -328,5 +330,53 @@ describe("plugin entry relay-policy wiring", () => {
 
     await hooks.dispose?.()
     relay.stop()
+  }, 12_000)
+})
+
+describe("plugin entry relay-token refusal", () => {
+  // The plugin log caches its path on first use: read only what this test wrote.
+  function logSize(): number {
+    return existsSync(getLogFilePath()) ? statSync(getLogFilePath()).size : 0
+  }
+  function logSince(offset: number): string {
+    return existsSync(getLogFilePath()) ? readFileSync(getLogFilePath(), "utf8").slice(offset) : ""
+  }
+
+  test("init refuses a malformed stored token with a typed error naming the config file, never the value", async () => {
+    const secret = makeSecret(100, "\n")
+    mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
+    writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: secret, allowedRelayHosts: [] }))
+    let thrown: unknown
+    try {
+      await plugin.server(makeFakeInput())
+    } catch (err) {
+      thrown = err
+    }
+    expect((thrown as Error | undefined)?.name).toBe("InvalidRelayTokenError")
+    expect((thrown as Error).message).toContain(getRelayConfigPath())
+    for (const [label, text] of errorArtifacts(thrown)) assertNoSecret(`init refusal ${label}`, secret, text)
+  })
+
+  test("a malformed token written to the config after init is refused loudly by the poller: no crash, one log line, no leak", async () => {
+    const secret = makeSecret(101, "\r\n")
+    const hooks = await plugin.server(makeFakeInput())
+    mkdirSync(dirname(getLogFilePath()), { recursive: true })
+    mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
+    const offset = logSize()
+    writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: secret, allowedRelayHosts: [] }))
+
+    await waitFor(
+      () => logSince(offset).includes("plugin:poller:relay-token-refused"),
+      6000,
+      "the poller logs the token refusal",
+    )
+    // A second cycle must not repeat the line (one log per distinct refusal).
+    await graceWindow(2500)
+    const lines = logSince(offset).split("\n").filter((l) => l.includes("plugin:poller:relay-token-refused"))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(getRelayConfigPath())
+    assertNoSecret("poller log", secret, logSince(offset))
+
+    await hooks.dispose?.()
   }, 12_000)
 })

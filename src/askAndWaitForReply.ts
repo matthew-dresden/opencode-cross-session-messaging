@@ -1,4 +1,4 @@
-import { abortableSleep } from "./abort.ts"
+import { abortableSleep, AbortError } from "./abort.ts"
 import { RESPONSE_POLL_MS } from "./constants.ts"
 import {
   AskTimeoutError,
@@ -67,9 +67,7 @@ export async function askAndWaitForReply(
   const deadline = sentAt + opts.timeoutMs
   while (true) {
     if (opts.abort?.aborted) {
-      const e = new Error("Aborted")
-      e.name = "AbortError"
-      throw e
+      throw new AbortError()
     }
 
     await abortableSleep(RESPONSE_POLL_MS, opts.abort)

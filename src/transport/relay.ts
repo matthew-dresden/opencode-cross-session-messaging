@@ -1,15 +1,26 @@
 import { randomUUID } from "node:crypto"
 import { RELAY_HTTP_POLL_MS } from "../constants.ts"
 import { log } from "../logger.ts"
+import { errText, maskSecret, scrub, ScrubbedError, scrubError } from "../redact.ts"
 import { isLoopbackHost } from "../relayPolicy.ts"
 import type { ServerMessage } from "../relay/protocol.ts"
+import { adoptRelayToken } from "../relay/token.ts"
 import { AskTimeoutError } from "../types.ts"
 import type { RegistryEntry } from "../types.ts"
 import type { InboxHandler, ITransport } from "./interface.ts"
+import { readRelayJson, readRelayText, relayFetch } from "./relayFetch.ts"
 
 interface Pending {
   resolve: (msg: ServerMessage) => void
   reject: (err: Error) => void
+}
+
+/** The relay answered with a message type the request did not expect. */
+class UnexpectedResponseError extends ScrubbedError {
+  constructor(type: string) {
+    super(`Unexpected response: ${type}`)
+    this.name = "UnexpectedResponseError"
+  }
 }
 
 export class RelayTransport implements ITransport {
@@ -35,6 +46,9 @@ export class RelayTransport implements ITransport {
     private readonly relayUrl: string,
     private readonly token?: string,
   ) {
+    // Registers the token with the scrubber and refuses a malformed one
+    // (InvalidRelayTokenError) before any request is built.
+    if (token !== undefined) adoptRelayToken(token, "RelayTransport token")
     try {
       const parsed = new URL(relayUrl)
       if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
@@ -51,6 +65,7 @@ export class RelayTransport implements ITransport {
       relayUrl,
       clientId: this.clientId.slice(0, 8),
       auth: token ? "bearer" : "none",
+      tokenHint: maskSecret(token),
     })
   }
 
@@ -88,19 +103,16 @@ export class RelayTransport implements ITransport {
         return res.entry
       }
       if (res.type === "error") {
-        log.error("relay:register:server-error", { message: res.message })
-        throw new Error(res.message)
+        log.error("relay:register:server-error", { message: scrub(res.message) })
+        throw new ScrubbedError(res.message)
       }
       log.error("relay:register:unexpected", { type: res.type })
-      throw new Error(`Unexpected response: ${res.type}`)
+      throw new UnexpectedResponseError(res.type)
     } catch (err) {
-      if (
-        !(err instanceof Error) ||
-        !err.message.startsWith("Unexpected response")
-      ) {
+      if (!(err instanceof UnexpectedResponseError)) {
         log.error("relay:register:fail", {
           sessionId: entry.sessionId,
-          error: err instanceof Error ? err.message : String(err),
+          error: errText(err),
         })
       }
       throw err
@@ -122,10 +134,10 @@ export class RelayTransport implements ITransport {
       return res.entries
     }
     if (res.type === "error") {
-      log.error("relay:list:server-error", { message: res.message })
-      throw new Error(res.message)
+      log.error("relay:list:server-error", { message: scrub(res.message) })
+      throw new ScrubbedError(res.message)
     }
-    throw new Error(`Unexpected response: ${res.type}`)
+    throw new UnexpectedResponseError(res.type)
   }
 
   async remove(sessionId: string): Promise<boolean> {
@@ -142,8 +154,8 @@ export class RelayTransport implements ITransport {
       log.info("relay:remove:ok", { sessionId, removed: res.removed })
       return res.removed
     }
-    if (res.type === "error") throw new Error(res.message)
-    throw new Error(`Unexpected response: ${res.type}`)
+    if (res.type === "error") throw new ScrubbedError(res.message)
+    throw new UnexpectedResponseError(res.type)
   }
 
   async lookup(sessionId: string): Promise<RegistryEntry | null> {
@@ -164,8 +176,8 @@ export class RelayTransport implements ITransport {
       })
       return res.entry
     }
-    if (res.type === "error") throw new Error(res.message)
-    throw new Error(`Unexpected response: ${res.type}`)
+    if (res.type === "error") throw new ScrubbedError(res.message)
+    throw new UnexpectedResponseError(res.type)
   }
 
   async ask(params: {
@@ -225,18 +237,18 @@ export class RelayTransport implements ITransport {
             } else if (msg.type === "error") {
               log.error("relay:ask:reply-error", {
                 requestId: requestId.slice(0, 8),
-                message: msg.message,
+                message: scrub(msg.message),
               })
-              reject(new Error(msg.message))
+              reject(new ScrubbedError(msg.message))
             } else {
-              reject(new Error(`Unexpected response: ${msg.type}`))
+              reject(new UnexpectedResponseError(msg.type))
             }
           },
           reject: (err) => {
             cleanup()
             log.error("relay:ask:rejected", {
               requestId: requestId.slice(0, 8),
-              error: err.message,
+              error: errText(err),
             })
             reject(err)
           },
@@ -248,7 +260,7 @@ export class RelayTransport implements ITransport {
             log.warn("relay:ask:pre-aborted", {
               requestId: requestId.slice(0, 8),
             })
-            reject(new Error("Aborted"))
+            reject(new ScrubbedError("Aborted"))
             return
           }
           abortListener = () => {
@@ -256,7 +268,7 @@ export class RelayTransport implements ITransport {
             log.warn("relay:ask:aborted", {
               requestId: requestId.slice(0, 8),
             })
-            reject(new Error("Aborted"))
+            reject(new ScrubbedError("Aborted"))
           }
           abort.addEventListener("abort", abortListener, { once: true })
         }
@@ -276,7 +288,7 @@ export class RelayTransport implements ITransport {
                 requestId: requestId.slice(0, 8),
                 error: data.error,
               })
-              reject(new Error(data.error))
+              reject(new ScrubbedError(data.error))
             } else {
               log.debug("relay:ask:posted", {
                 requestId: requestId.slice(0, 8),
@@ -287,9 +299,9 @@ export class RelayTransport implements ITransport {
             cleanup()
             log.error("relay:ask:post-fail", {
               requestId: requestId.slice(0, 8),
-              error: err instanceof Error ? err.message : String(err),
+              error: errText(err),
             })
-            reject(err instanceof Error ? err : new Error(String(err)))
+            reject(scrubError(err))
           })
       },
     )
@@ -314,7 +326,7 @@ export class RelayTransport implements ITransport {
     this.disposed = true
     this.stopPoll()
 
-    const err = new Error("Transport disposed")
+    const err = new ScrubbedError("Transport disposed")
     for (const p of this.pending.values()) p.reject(err)
     this.pending.clear()
 
@@ -323,7 +335,7 @@ export class RelayTransport implements ITransport {
   }
 
   private checkDisposed(): void {
-    if (this.disposed) throw new Error("Transport disposed")
+    if (this.disposed) throw new ScrubbedError("Transport disposed")
   }
 
   private ensurePollStarted(): void {
@@ -351,7 +363,7 @@ export class RelayTransport implements ITransport {
     if (this.polling || this.disposed) return
     this.polling = true
     try {
-      const res = await fetch(
+      const res = await relayFetch(
         `${this.relayUrl}/api/poll?clientId=${encodeURIComponent(this.clientId)}`,
         {
           headers: this.authHeaders(),
@@ -364,7 +376,7 @@ export class RelayTransport implements ITransport {
         log.warn("relay:poll:http-error", { status: res.status })
         return
       }
-      const data = (await res.json()) as { messages?: ServerMessage[] }
+      const data = (await readRelayJson(res)) as { messages?: ServerMessage[] }
       if (data.messages && data.messages.length > 0) {
         log.info("relay:poll:messages", {
           count: data.messages.length,
@@ -376,7 +388,7 @@ export class RelayTransport implements ITransport {
       }
     } catch (err) {
       log.warn("relay:poll:fail", {
-        error: err instanceof Error ? err.message : String(err),
+        error: errText(err),
       })
     } finally {
       this.polling = false
@@ -387,7 +399,7 @@ export class RelayTransport implements ITransport {
     path: string,
     body: Record<string, unknown>,
   ): Promise<unknown> {
-    const res = await fetch(`${this.relayUrl}${path}`, {
+    const res = await relayFetch(`${this.relayUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -399,11 +411,11 @@ export class RelayTransport implements ITransport {
       redirect: "error",
     })
     if (!res.ok) {
-      const text = await res.text()
+      const text = await readRelayText(res)
       log.error("relay:post:http-error", { path, status: res.status, text })
-      throw new Error(`HTTP ${res.status}: ${text}`)
+      throw new ScrubbedError(`HTTP ${res.status}: ${text}`)
     }
-    return res.json()
+    return readRelayJson(res)
   }
 
   private handleMessage(msg: ServerMessage): void {
@@ -433,13 +445,13 @@ export class RelayTransport implements ITransport {
       case "error": {
         log.error("relay:msg:error", {
           requestId: msg.requestId?.slice(0, 8),
-          message: msg.message,
+          message: scrub(msg.message),
         })
         if (msg.requestId !== undefined) {
           const p = this.pending.get(msg.requestId)
           if (p) {
             this.pending.delete(msg.requestId)
-            p.reject(new Error(msg.message))
+            p.reject(new ScrubbedError(msg.message))
           }
         }
         return
@@ -480,7 +492,7 @@ export class RelayTransport implements ITransport {
         reply,
       })
     } catch (err) {
-      const errmsg = err instanceof Error ? err.message : String(err)
+      const errmsg = errText(err)
       log.error("relay:inbound:error", {
         requestId: msg.requestId.slice(0, 8),
         error: errmsg,

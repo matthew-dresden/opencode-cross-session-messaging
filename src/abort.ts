@@ -7,6 +7,8 @@
  * general-purpose helper that future modules may want.
  */
 
+import { ScrubbedError } from "./redact.ts"
+
 /** A synchronous or async cleanup callback registered with `withAbortCleanup`. */
 export type CleanupFn = () => void | Promise<void>
 
@@ -22,14 +24,14 @@ export type CleanupFn = () => void | Promise<void>
 export function abortableSleep(ms: number, abort?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (abort?.aborted) {
-      reject(makeAbortError())
+      reject(new AbortError())
       return
     }
     // Forward-declared so onAbort can `clearTimeout` it.
     let timer: ReturnType<typeof setTimeout> | undefined
     const onAbort = (): void => {
       if (timer !== undefined) clearTimeout(timer)
-      reject(makeAbortError())
+      reject(new AbortError())
     }
     timer = setTimeout(() => {
       abort?.removeEventListener("abort", onAbort)
@@ -79,7 +81,7 @@ export async function withAbortCleanup<T>(
   }
   abort?.addEventListener("abort", onAbort, { once: true })
   try {
-    if (abort?.aborted) throw makeAbortError()
+    if (abort?.aborted) throw new AbortError()
     return await fn(register)
   } finally {
     abort?.removeEventListener("abort", onAbort)
@@ -87,8 +89,10 @@ export async function withAbortCleanup<T>(
   }
 }
 
-function makeAbortError(): Error {
-  const err = new Error("Aborted")
-  err.name = "AbortError"
-  return err
+/** The one AbortError every ask path rejects with (`err.name === "AbortError"`). */
+export class AbortError extends ScrubbedError {
+  constructor() {
+    super("Aborted")
+    this.name = "AbortError"
+  }
 }

@@ -63,7 +63,11 @@ description: 通过 cross-session-messaging 插件与其他 opencode session 协
   no tool can change it.
 - The relay token is operator-managed (`RELAY_TOKEN` env, or the 0600 token
   file in the state directory). It is never printed in tool output or logs;
-  do not ask the user to paste it into a conversation.
+  do not ask the user to paste it into a conversation. A malformed token
+  (control characters, spaces, non-ASCII, under 8 or over 512 characters) is
+  refused whole: `connect_relay` returns a `refused` outcome naming the source
+  and a reason class such as `control-character`, never the token. Do not
+  retry with a modified value; ask the operator to fix the token source.
 - Relay activity events and the dashboard snapshot carry session ids, task
   summaries, directories, projectId, deviceName, client IPs, and timing.
   Only question text is preview-gated: it is not broadcast unless the relay

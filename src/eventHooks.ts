@@ -1,4 +1,5 @@
 import { log } from "./logger.ts"
+import { errText } from "./redact.ts"
 import type { ITransport } from "./transport/interface.ts"
 import type { V2Event } from "./v2types.ts"
 
@@ -22,7 +23,7 @@ export async function pruneSessionEntry(
   } catch (err: unknown) {
     log.warn("event:session-deleted-cleanup-fail", {
       sessionId,
-      error: err instanceof Error ? err.message : String(err),
+      error: errText(err),
     })
     return false
   }
@@ -79,7 +80,7 @@ export async function runV2EventSubscription(
       } catch (err: unknown) {
         log.warn("event:v2-handler-fail", {
           eventType: event.type,
-          error: err instanceof Error ? err.message : String(err),
+          error: errText(err),
         })
       }
     }
@@ -89,7 +90,7 @@ export async function runV2EventSubscription(
       return
     }
     log.warn("event:v2-stream-fail", {
-      error: err instanceof Error ? err.message : String(err),
+      error: errText(err),
     })
   }
 }

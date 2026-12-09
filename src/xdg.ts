@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { REGISTRY_DIR_NAME, REGISTRY_FILENAME } from "./constants.ts"
+import { ScrubbedError } from "./redact.ts"
 
 /**
  * Resolve the opencode state directory following XDG conventions.
@@ -18,7 +19,7 @@ export function getStateDir(env: NodeJS.ProcessEnv = process.env): string {
   if (xdg && xdg.length > 0) return join(xdg, REGISTRY_DIR_NAME)
   const home = env.HOME?.trim()
   if (!home || home.length === 0) {
-    throw new Error("Neither XDG_STATE_HOME nor HOME env is set")
+    throw new ScrubbedError("Neither XDG_STATE_HOME nor HOME env is set")
   }
   return join(home, ".local", "state", REGISTRY_DIR_NAME)
 }

@@ -1,0 +1,359 @@
+import { describe, expect, test } from "bun:test"
+import {
+  MASK_MIN_LENGTH,
+  MASK_VISIBLE_CHARS,
+  MAX_REGISTRY_CHARS,
+  MAX_REGISTRY_ENTRIES,
+  MAX_SEGMENTS_PER_SECRET,
+  MIN_SECRET_CHARS,
+} from "./constants.ts"
+import {
+  errText,
+  maskSecret,
+  MASK_PLACEHOLDER,
+  redactValue,
+  REDACTED,
+  registerSecret,
+  registeredSecretCount,
+  scrub,
+  scrubError,
+  ScrubbedError,
+  scrubOutcome,
+  SecretRegistry,
+  SecretRegistryFullError,
+} from "./redact.ts"
+import {
+  assertNoSecret,
+  errorArtifacts,
+  makeLongSecret,
+  makeSecret,
+  nodeHeadersError,
+} from "./secretFixtures.test.ts"
+
+/** A secret of exactly `chars` code points: a distinctive head, a varied body and a distinctive tail. */
+function secretOfLength(chars: number): string {
+  const head = "qZxlead"
+  const tail = "tail"
+  const body = Array.from({ length: Math.max(0, chars - head.length - tail.length) }, (_, i) =>
+    String.fromCharCode(97 + (i % 26)),
+  ).join("")
+  const secret = Array.from(`${head}${body}${tail}`).slice(0, chars).join("")
+  expect(Array.from(secret)).toHaveLength(chars)
+  return secret
+}
+
+describe("the documented constants", () => {
+  test("are positive integers with a revealed tail that is a small part of the smallest masked secret", () => {
+    for (const value of [
+      MIN_SECRET_CHARS,
+      MAX_SEGMENTS_PER_SECRET,
+      MAX_REGISTRY_ENTRIES,
+      MAX_REGISTRY_CHARS,
+      MASK_MIN_LENGTH,
+      MASK_VISIBLE_CHARS,
+    ]) {
+      expect(Number.isInteger(value) && value > 0).toBe(true)
+    }
+    expect(MASK_MIN_LENGTH).toBeGreaterThan(MASK_VISIBLE_CHARS * 2)
+    expect(MAX_REGISTRY_ENTRIES).toBeGreaterThan(MAX_SEGMENTS_PER_SECRET * 2 + 2)
+  })
+})
+
+describe("maskSecret", () => {
+  test("a secret one character below MASK_MIN_LENGTH reveals nothing", () => {
+    expect(maskSecret(secretOfLength(MASK_MIN_LENGTH - 1))).toBe(MASK_PLACEHOLDER)
+  })
+
+  test("a secret of exactly MASK_MIN_LENGTH reveals exactly the last MASK_VISIBLE_CHARS characters and no leading character", () => {
+    const secret = secretOfLength(MASK_MIN_LENGTH)
+    const masked = maskSecret(secret)
+    expect(masked).toBe(`${MASK_PLACEHOLDER}...${secret.slice(-MASK_VISIBLE_CHARS)}`)
+    expect(masked.includes(secret.slice(0, 2))).toBe(false)
+  })
+
+  test("longer secrets reveal only the last MASK_VISIBLE_CHARS characters and the output never grows with the secret", () => {
+    for (const chars of [MASK_MIN_LENGTH + 1, MASK_MIN_LENGTH * 4, 10_000]) {
+      const secret = secretOfLength(chars)
+      const masked = maskSecret(secret)
+      expect(masked).toBe(`${MASK_PLACEHOLDER}...${secret.slice(-MASK_VISIBLE_CHARS)}`)
+      expect(masked.length).toBe(MASK_PLACEHOLDER.length + 3 + MASK_VISIBLE_CHARS)
+    }
+  })
+
+  test("everything below the minimum reveals nothing, including the old 8-character exposure", () => {
+    for (const chars of [1, 4, 7, 8, 12, MASK_MIN_LENGTH - 1]) {
+      expect(maskSecret(secretOfLength(chars))).toBe(MASK_PLACEHOLDER)
+    }
+  })
+
+  test("the empty string and non-string input yield the placeholder", () => {
+    for (const junk of ["", undefined, null, 42, true, {}, [], ["a".repeat(MASK_MIN_LENGTH)], Symbol("s"), 10n]) {
+      expect(maskSecret(junk)).toBe(MASK_PLACEHOLDER)
+    }
+  })
+
+  test("counts and slices by Unicode code points, never splitting a multi-byte character", () => {
+    for (const glyph of ["\u{1F511}", "\u{4E2D}"]) {
+      expect(maskSecret(glyph.repeat(MASK_MIN_LENGTH - 1))).toBe(MASK_PLACEHOLDER)
+      const masked = maskSecret(glyph.repeat(MASK_MIN_LENGTH))
+      expect(masked).toBe(`${MASK_PLACEHOLDER}...${glyph.repeat(MASK_VISIBLE_CHARS)}`)
+      expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(masked)).toBe(false)
+    }
+    const emoji = "\u{1F511}".repeat(Math.ceil(MASK_MIN_LENGTH / 2) + 1)
+    expect(emoji.length).toBeGreaterThanOrEqual(MASK_MIN_LENGTH)
+    expect(Array.from(emoji).length).toBeLessThan(MASK_MIN_LENGTH)
+    expect(maskSecret(emoji)).toBe(MASK_PLACEHOLDER)
+  })
+})
+
+describe("SecretRegistry bounds", () => {
+  test("registers the value, its JSON-escaped form and each separated segment of at least MIN_SECRET_CHARS", () => {
+    const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
+    const secret = makeSecret(1, "\n")
+    registry.register(secret)
+    expect(registry.size).toBeGreaterThanOrEqual(1 + 3)
+    const echoed = `a ${secret} b ${JSON.stringify(secret).slice(1, -1)} c ${secret.split("\n")[2]}`
+    const out = registry.scrub(echoed)
+    assertNoSecret("registry scrub", secret, out)
+    expect(out).toContain(REDACTED)
+  })
+
+  test("values and segments shorter than MIN_SECRET_CHARS are not registered, so ordinary text is never garbled", () => {
+    const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
+    const short = "x".repeat(MIN_SECRET_CHARS - 1)
+    registry.register(short)
+    expect(registry.size).toBe(0)
+    expect(registry.scrub(`text with ${short} inside`)).toBe(`text with ${short} inside`)
+  })
+
+  test("re-registering the same secret adds nothing (deduplicated)", () => {
+    const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
+    registry.register(makeSecret(2))
+    const size = registry.size
+    registry.register(makeSecret(2))
+    expect(registry.size).toBe(size)
+  })
+
+  test("a many-segment secret registers at most MAX_SEGMENTS_PER_SECRET segments (each with its escaped form) plus the value", () => {
+    const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
+    const segments = Array.from({ length: 200 }, (_, i) => `segment${String(i).padStart(4, "0")}`)
+    registry.register(segments.join("\n"))
+    expect(registry.size).toBeLessThanOrEqual(2 + 2 * MAX_SEGMENTS_PER_SECRET)
+    expect(registry.size).toBeGreaterThanOrEqual(1 + MAX_SEGMENTS_PER_SECRET)
+  })
+
+  test("a value over maxSegmentedChars is registered whole, with no segments", () => {
+    const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
+    const value = Array.from({ length: 5000 }, (_, i) => `seg${String(i).padStart(5, "0")}`).join("\n")
+    registry.register(value, { maxSegmentedChars: 512 })
+    expect(registry.size).toBeLessThanOrEqual(2)
+    expect(registry.scrub(`echo ${value} end`)).toBe(`echo ${REDACTED} end`)
+  })
+
+  test("a full registry REFUSES with a typed error, registers nothing of the refused secret, and never evicts", () => {
+    const registry = new SecretRegistry({ maxEntries: 3, maxChars: 4096 })
+    const first = makeSecret(3)
+    registry.register(first)
+    expect(registry.size).toBe(1)
+    registry.register(makeSecret(4))
+    registry.register(makeSecret(5))
+    expect(registry.size).toBe(3)
+    const refused = makeSecret(6)
+    let thrown: unknown
+    try {
+      registry.register(refused)
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toBeInstanceOf(SecretRegistryFullError)
+    const message = (thrown as Error).message
+    assertNoSecret("registry-full message", refused, message)
+    expect(message).toContain("3")
+    expect(registry.size).toBe(3)
+    expect(registry.scrub(`still ${first} covered`)).toBe(`still ${REDACTED} covered`)
+    expect(registry.scrub(`not registered ${refused}`)).toContain(refused)
+  })
+
+  test("the character budget is enforced all-or-nothing as well", () => {
+    const registry = new SecretRegistry({ maxEntries: 64, maxChars: 40 })
+    registry.register("a".repeat(30))
+    expect(() => registry.register("b".repeat(30))).toThrow(SecretRegistryFullError)
+    expect(registry.size).toBe(1)
+  })
+
+  test("the process-wide registry is bounded by the documented constants", () => {
+    const before = registeredSecretCount()
+    registerSecret(makeSecret(7))
+    expect(registeredSecretCount()).toBeGreaterThanOrEqual(before)
+    expect(registeredSecretCount()).toBeLessThanOrEqual(MAX_REGISTRY_ENTRIES)
+  })
+})
+
+describe("scrub", () => {
+  test("replaces the longest registered secret first when one contains another", () => {
+    const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
+    const inner = "innersecret1234"
+    const outer = `${inner}-and-more-text`
+    registry.register(inner)
+    registry.register(outer)
+    expect(registry.scrub(`x ${outer} y`)).toBe(`x ${REDACTED} y`)
+  })
+
+  test("scrubs an UNREGISTERED credential in Bearer form, in any letter case", () => {
+    const unregistered = makeSecret(8)
+    for (const scheme of ["Bearer", "bearer", "BEARER"]) {
+      assertNoSecret(scheme, unregistered, scrub(`oops ${scheme} ${unregistered} tail`))
+    }
+  })
+
+  test("coerces non-strings safely and survives a value whose toString throws", () => {
+    expect(scrub(undefined)).toBe("undefined")
+    const hostile = { toString: () => { throw new Error("no") } }
+    expect(() => {
+      scrub(hostile)
+    }).not.toThrow()
+  })
+})
+
+describe("redactValue", () => {
+  test("scrubs strings, object keys and array members at any depth", () => {
+    const secret = makeSecret(9, "\n")
+    registerSecret(secret)
+    const out = JSON.stringify(
+      redactValue({ [`k-${secret}`]: "v", nested: { deeper: { list: [secret, { k: secret }] } }, plain: `x ${secret}` }),
+    )
+    assertNoSecret("redactValue plain", secret, out)
+  })
+
+  test("turns an Error into a plain object carrying name, message, stack, code and a 3-deep cause chain, all scrubbed", () => {
+    const secret = makeSecret(10, "\n")
+    registerSecret(secret)
+    const err = new Error(`top ${secret}`, {
+      cause: new Error(`middle ${secret}`, { cause: new TypeError(`bottom ${secret}`) }),
+    })
+    Object.assign(err, { code: `E_${secret}`, header: `Bearer ${secret}` })
+    const redacted = redactValue(err) as { cause: { cause: { name: string } } }
+    expect(redacted.cause.cause.name).toBe("TypeError")
+    const text = JSON.stringify(redacted)
+    assertNoSecret("redacted error", secret, text)
+    expect(text).toContain(REDACTED)
+  })
+
+  test("covers AggregateError members, Map, Set, and replaces binary data with a placeholder", () => {
+    const secret = makeSecret(11, "\r\n")
+    registerSecret(secret)
+    const value = {
+      aggregate: new AggregateError([new Error(secret), `s ${secret}`], `agg ${secret}`),
+      map: new Map([[secret, secret]]),
+      set: new Set([secret]),
+      binary: Buffer.from(secret),
+    }
+    const text = JSON.stringify(redactValue(value))
+    assertNoSecret("redacted structures", secret, text)
+    expect(text).toContain("[binary]")
+  })
+
+  test("is cycle-safe and depth-bounded", () => {
+    const cyclic: Record<string, unknown> = { name: "loop" }
+    cyclic.self = cyclic
+    expect(JSON.stringify(redactValue(cyclic))).toContain("[circular]")
+    let deep: Record<string, unknown> = { end: true }
+    for (let i = 0; i < 200; i += 1) deep = { child: deep }
+    expect(JSON.stringify(redactValue(deep))).toContain("[max-depth]")
+  })
+
+  test("a throwing getter is reported as unreadable and never leaks", () => {
+    const secret = makeSecret(12, "\n")
+    registerSecret(secret)
+    const hostile = {}
+    Object.defineProperty(hostile, "boom", {
+      enumerable: true,
+      get() {
+        throw new Error(`getter ${secret}`)
+      },
+    })
+    const text = JSON.stringify(redactValue(hostile))
+    expect(text).toContain("[unreadable]")
+    assertNoSecret("hostile getter", secret, text)
+  })
+
+  test("throws (so a caller can fail CLOSED) when the structure itself cannot be enumerated", () => {
+    const hostile = new Proxy({}, { getPrototypeOf() { throw new Error("no prototype") } })
+    expect(() => redactValue({ nested: hostile })).toThrow()
+  })
+})
+
+describe("errText", () => {
+  test("returns the scrubbed message of an Error, the scrubbed text of anything else", () => {
+    const secret = makeSecret(13, "\n")
+    registerSecret(secret)
+    assertNoSecret("errText Error", secret, errText(nodeHeadersError(`Bearer ${secret}`)))
+    assertNoSecret("errText string", secret, errText(`raw ${secret}`))
+    assertNoSecret("errText object", secret, errText({ toString: () => `obj ${secret}` }))
+    expect(errText(new Error("plain message"))).toBe("plain message")
+  })
+})
+
+describe("ScrubbedError", () => {
+  test("scrubs its message and its whole cause chain at construction, and is a real Error", () => {
+    const secret = makeSecret(14, "\n")
+    registerSecret(secret)
+    const err = new ScrubbedError(`outer ${secret}`, {
+      cause: new Error(`middle ${secret}`, { cause: new Error(`bottom ${secret}`, { cause: nodeHeadersError(secret) }) }),
+    })
+    expect(err).toBeInstanceOf(Error)
+    for (const [label, text] of errorArtifacts(err)) assertNoSecret(`ScrubbedError ${label}`, secret, text)
+  })
+})
+
+describe("scrubError", () => {
+  test("copies a foreign error with scrubbed message, name, stack and cause chain", () => {
+    const secret = makeSecret(15, "\n")
+    registerSecret(secret)
+    const foreign = nodeHeadersError(`Bearer ${secret}`)
+    Object.assign(foreign, { header: secret })
+    foreign.cause = new Error(`cause ${secret}`, { cause: new Error(`deeper ${secret}`) })
+    const copy = scrubError(foreign)
+    expect(copy).toBeInstanceOf(Error)
+    expect(copy.name).toBe("TypeError")
+    for (const [label, text] of errorArtifacts(copy)) assertNoSecret(`scrubError ${label}`, secret, text)
+  })
+
+  test("keeps an AbortError name so abort handling still recognises it", () => {
+    const abort = new Error("Aborted")
+    abort.name = "AbortError"
+    expect(scrubError(abort).name).toBe("AbortError")
+  })
+
+  test("wraps a thrown non-Error and terminates on a cyclic cause", () => {
+    const secret = makeSecret(16)
+    registerSecret(secret)
+    assertNoSecret("thrown string", secret, scrubError(`not an Error: Bearer ${secret}`).message)
+    const a = new Error("a")
+    const b = new Error("b", { cause: a })
+    a.cause = b
+    expect(() => {
+      scrubError(a)
+    }).not.toThrow()
+  })
+})
+
+describe("scrubOutcome", () => {
+  test("scrubs title and output and keeps every other field", () => {
+    const secret = makeSecret(17, "\n")
+    registerSecret(secret)
+    const out = scrubOutcome({ title: `t ${secret}`, output: `o ${secret}`, extra: 1 })
+    assertNoSecret("scrubOutcome", secret, JSON.stringify(out))
+    expect(out.extra).toBe(1)
+  })
+})
+
+describe("a very long secret", () => {
+  test("is scrubbed whole from an echo, without enumerating its segments", () => {
+    const secret = makeLongSecret()
+    expect(secret.length).toBeGreaterThanOrEqual(64 * 1024)
+    registerSecret(secret, { maxSegmentedChars: 512 })
+    const out = scrub(String(nodeHeadersError(secret).message))
+    assertNoSecret("long secret", secret, out)
+  })
+})

@@ -10,6 +10,8 @@ import {
   getRelayUrl,
   setAllowedRelayHosts,
 } from "../config.ts"
+import { MIN_SECRET_CHARS } from "../constants.ts"
+import { MIN_RECOMMENDED_TOKEN_CHARS } from "../relay/token.ts"
 import { connectRelayCore } from "./connectRelay.ts"
 
 let stateDir: string
@@ -128,21 +130,40 @@ describe("connectRelay allowlist gate", () => {
 })
 
 describe("connectRelay weak-token warning", () => {
-  test("a short token warns loudly but still connects", async () => {
+  test("a short token (above the scrubbing floor) warns loudly but still connects", async () => {
     await setAllowedRelayHosts(["relay.example.test:7351"])
     const { deps } = stubDeps()
+    const token = "x".repeat(MIN_SECRET_CHARS)
+    expect(token.length).toBeLessThan(MIN_RECOMMENDED_TOKEN_CHARS)
     const result = await connectRelayCore(
       deps,
       "https://relay.example.test:7351",
-      "abc",
+      token,
     )
     // Never warn-then-refuse: the short token is used.
     expect(result.title).toBe("connected")
-    expect(getRelayToken()).toBe("abc")
+    expect(getRelayToken()).toBe(token)
     // The warning is loud (returned to the calling model and logged); it
     // never carries the token value itself.
     expect(result.output).toContain("shorter than 16")
-    expect(result.output).not.toContain("abc")
+    expect(result.output).not.toContain(token)
+  })
+
+  test("a token below the scrubbing floor is refused, not used: it could not be scrubbed", async () => {
+    await setAllowedRelayHosts(["relay.example.test:7351"])
+    const { deps, switched } = stubDeps()
+    const token = "y".repeat(MIN_SECRET_CHARS - 1)
+    const result = await connectRelayCore(
+      deps,
+      "https://relay.example.test:7351",
+      token,
+    )
+    expect(result.title).toBe("refused")
+    expect(result.output).toContain("connect_relay token argument")
+    expect(result.output).toContain("too-short")
+    expect(result.output).not.toContain(token)
+    expect(switched).toHaveLength(0)
+    expect(getRelayToken()).toBeNull()
   })
 
   test("a 32-char token does not trigger the warning", async () => {

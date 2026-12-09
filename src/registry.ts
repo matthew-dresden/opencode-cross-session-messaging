@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { promises as fs } from "node:fs"
 import { dirname } from "node:path"
 import { STALE_ENTRY_TTL_MS } from "./constants.ts"
+import { errText, ScrubbedError } from "./redact.ts"
 import type { Registry, RegistryEntry } from "./types.ts"
 import { REGISTRY_SCHEMA_VERSION } from "./types.ts"
 import { getRegistryPath } from "./xdg.ts"
@@ -46,20 +47,19 @@ export async function readRegistry(): Promise<Registry> {
   try {
     parsed = JSON.parse(raw)
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`Registry file at ${path} corrupt: invalid JSON (${msg})`)
+    throw new ScrubbedError(`Registry file at ${path} corrupt: invalid JSON (${errText(err)})`)
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new Error(`Registry file at ${path} corrupt: root is not an object`)
+    throw new ScrubbedError(`Registry file at ${path} corrupt: root is not an object`)
   }
   const candidate = parsed as { version?: unknown; sessions?: unknown }
   if (candidate.version !== REGISTRY_SCHEMA_VERSION) {
-    throw new Error(
+    throw new ScrubbedError(
       `Registry file at ${path} corrupt: unknown schema version ${String(candidate.version)}`,
     )
   }
   if (typeof candidate.sessions !== "object" || candidate.sessions === null) {
-    throw new Error(`Registry file at ${path} corrupt: sessions is not an object`)
+    throw new ScrubbedError(`Registry file at ${path} corrupt: sessions is not an object`)
   }
   return {
     version: REGISTRY_SCHEMA_VERSION,
@@ -123,7 +123,7 @@ export async function upsertEntry(
   writeChain = writeChain.then(run, run)
   await writeChain
   if (!result) {
-    throw new Error("registry.upsertEntry: internal — result unset after run")
+    throw new ScrubbedError("registry.upsertEntry: internal — result unset after run")
   }
   return result
 }

@@ -1,9 +1,21 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util"
 import { RELAY_DEFAULT_PORT } from "../constants.ts"
+import { errText, scrub } from "../redact.ts"
 import type { LogEvent } from "./core.ts"
 import { RelayServer } from "./server.ts"
 import { relayTokenPath, tokenSourceDescription } from "./token.ts"
+
+/** The CLI's only output paths: everything printed is scrubbed (src/redact.ts). */
+function print(text: string): void {
+  console.log(scrub(text))
+}
+
+/** Prints a scrubbed diagnostic to stderr and exits non-zero. */
+function fail(text: string): never {
+  console.error(scrub(text))
+  process.exit(1)
+}
 
 const { values } = parseArgs({
   args: process.argv.slice(2),
@@ -17,14 +29,12 @@ const { values } = parseArgs({
 
 const port = Number.parseInt(values.port ?? String(RELAY_DEFAULT_PORT), 10)
 if (!Number.isFinite(port) || port <= 0 || port > 65535) {
-  console.error(`Invalid --port value: ${values.port}`)
-  process.exit(1)
+  fail(`Invalid --port value: ${values.port}`)
 }
 
 const host = (values.host ?? "127.0.0.1").trim()
 if (host.length === 0) {
-  console.error("Invalid --host value: must be a non-empty interface address")
-  process.exit(1)
+  fail("Invalid --host value: must be a non-empty interface address")
 }
 
 const server = new RelayServer({
@@ -36,30 +46,34 @@ const server = new RelayServer({
 
 server.core.on("log", (evt: LogEvent) => {
   const ts = new Date().toISOString()
-  console.log(`${ts} [${evt.level}] ${evt.tag}: ${evt.message}`)
+  print(`${ts} [${evt.level}] ${evt.tag}: ${scrub(evt.message)}`)
 })
 
-server.start()
+try {
+  server.start()
+} catch (err) {
+  fail(`Relay server failed to start: ${errText(err)}`)
+}
 
-console.log(`Cross-session relay server listening on http://${host}:${port}`)
-console.log(`Dashboard: http://localhost:${port}/`)
-console.log(
+print(`Cross-session relay server listening on http://${host}:${port}`)
+print(`Dashboard: http://localhost:${port}/`)
+print(
   `(the dashboard prompts once for the relay token and caches it in localStorage)`,
 )
-console.log(`WebSocket: ws://localhost:${port}/ws?token=<relay-token>`)
-console.log(`Auth: /api/*, /stats and /ws require the shared relay token`)
-console.log(`Token source: ${tokenSourceDescription({ token: values.token })}`)
-console.log(
+print(`WebSocket: ws://localhost:${port}/ws?token=<relay-token>`)
+print(`Auth: /api/*, /stats and /ws require the shared relay token`)
+print(`Token source: ${tokenSourceDescription({ token: values.token })}`)
+print(
   `Clients authenticate with "Authorization: Bearer <token>" or "?token=<token>";`,
 )
-console.log(
+print(
   `the token value is in RELAY_TOKEN or the token file: ${relayTokenPath()}`,
 )
-console.log(
+print(
   `Bind: ${host} (loopback by default; pass --host to bind another interface explicitly)`,
 )
 if (!values.previews) {
-  console.log(
+  print(
     `Privacy: question previews are OFF (broadcasts and the dashboard snapshot carry session ids, task summaries, directories, project ids, device names, client IPs, and timing; question text only with --previews)`,
   )
 }
@@ -68,7 +82,7 @@ let stopping = false
 function shutdown(signal: string): void {
   if (stopping) return
   stopping = true
-  console.log(`\nReceived ${signal}, shutting down...`)
+  print(`\nReceived ${signal}, shutting down...`)
   server.stop()
   process.exit(0)
 }

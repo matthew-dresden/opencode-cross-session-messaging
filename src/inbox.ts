@@ -2,6 +2,7 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { askAndWaitForReply, type AskClient } from "./askAndWaitForReply.ts"
 import { INBOX_POLL_MS, INBOX_REQUEST_TIMEOUT_MS } from "./constants.ts"
+import { errText } from "./redact.ts"
 import {
   getMessagesDir,
   readRequest,
@@ -90,7 +91,7 @@ export class InboxWatcher {
         replyChars: reply.length,
       })
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err)
+      const errMsg = errText(err)
       log.warn("inbox:process-error", {
         requestId: req.requestId,
         error: errMsg,

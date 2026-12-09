@@ -1,5 +1,6 @@
 import { tool } from "@opencode-ai/plugin/tool"
 import { log } from "../logger.ts"
+import { errText, scrubOutcome } from "../redact.ts"
 import type { RegistryEntry } from "../types.ts"
 import type { ITransport } from "../transport/interface.ts"
 import type { ToolOutcome } from "./registerSession.ts"
@@ -68,10 +69,10 @@ export async function listSessionsCore(
       output: `Active sessions (${filtered.length}):\n\n${sections.join("\n\n")}`,
     }
   } catch (error) {
-    log.warn("list_sessions:fail", { error: String(error) })
+    log.warn("list_sessions:fail", { error: errText(error) })
     return {
       title: "list failed",
-      output: `list_sessions failed: ${String(error)}`,
+      output: `list_sessions failed: ${errText(error)}`,
     }
   }
 }
@@ -94,10 +95,12 @@ export function createListSessionsTool(
         .describe("If true, include this session's own entry. Default false."),
     },
     async execute(args, ctx) {
-      return listSessionsCore(transport, localDeviceName, {
-        selfSessionId: ctx.sessionID,
-        includeSelf: args.includeSelf,
-      })
+      return scrubOutcome(
+        await listSessionsCore(transport, localDeviceName, {
+          selfSessionId: ctx.sessionID,
+          includeSelf: args.includeSelf,
+        }),
+      )
     },
   })
 }

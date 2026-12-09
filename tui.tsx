@@ -6,6 +6,7 @@ import { execSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { hostname, networkInterfaces } from "node:os"
 import { PLUGIN_ID, RELAY_DEFAULT_PORT } from "./src/constants.ts"
+import { errText, ScrubbedError } from "./src/redact.ts"
 import { listEntries, removeEntry, upsertEntry } from "./src/registry.ts"
 import type { RegistryEntry } from "./src/types.ts"
 import type { RelayServer } from "./src/relay/server.ts"
@@ -200,7 +201,7 @@ async function deleteSession(sessionId: string): Promise<void> {
         sessionId,
       }),
     })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    if (!res.ok) throw new ScrubbedError(`HTTP ${res.status}`)
   }
   await removeEntry(sessionId)
 }
@@ -427,7 +428,7 @@ function PeersPanel(props: {
             setConfirmingDelete(null)
             context.ui.toast.show({
               variant: "error",
-              message: `Failed: ${error instanceof Error ? error.message : String(error)}`,
+              message: `Failed: ${errText(error)}`,
             })
           }
         })()
@@ -604,7 +605,7 @@ export default Plugin.define({
             } catch (error) {
               context.ui.toast.show({
                 variant: "error",
-                message: `Failed to list sessions: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Failed to list sessions: ${errText(error)}`,
               })
             }
           },
@@ -671,7 +672,7 @@ export default Plugin.define({
                     deviceName: hostname(),
                   }),
                 })
-                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                if (!res.ok) throw new ScrubbedError(`HTTP ${res.status}`)
               }
               await upsertEntry({
                 sessionId: sessionID,
@@ -686,7 +687,7 @@ export default Plugin.define({
             } catch (error) {
               context.ui.toast.show({
                 variant: "error",
-                message: `Failed to register: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Failed to register: ${errText(error)}`,
               })
             }
           },
@@ -741,7 +742,7 @@ export default Plugin.define({
               activeRelay = null
               context.ui.toast.show({
                 variant: "error",
-                message: `Failed to start relay: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Failed to start relay: ${errText(error)}`,
               })
             }
           },
@@ -776,7 +777,7 @@ export default Plugin.define({
               } catch (error) {
                 context.ui.toast.show({
                   variant: "error",
-                  message: `Failed: ${error instanceof Error ? error.message : String(error)}`,
+                  message: `Failed: ${errText(error)}`,
                 })
               }
             }

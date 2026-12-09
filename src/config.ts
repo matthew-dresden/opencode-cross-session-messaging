@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { promises as fs } from "node:fs"
 import { dirname, join } from "node:path"
+import { adoptRelayToken } from "./relay/token.ts"
 import { getStateDir } from "./xdg.ts"
 
 const RELAY_CONFIG_FILENAME = "cross-session-relay.json"
@@ -89,15 +90,22 @@ export function getRelayHistory(): string[] {
  * Shared token for talking to the configured relay. Resolution order:
  * CROSS_SESSION_RELAY_TOKEN env, RELAY_TOKEN env, then the token stored in
  * the config file (written by connect_relay). Null when nothing is set.
+ *
+ * The effective token is registered with the scrubber and shape-checked
+ * (`adoptRelayToken`): a malformed token is refused whole with an
+ * `InvalidRelayTokenError` naming the source, never the value, and never
+ * skipped in favour of a later source.
  */
 export function getRelayToken(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const override = env.CROSS_SESSION_RELAY_TOKEN?.trim()
-  if (override) return override
+  if (override) return adoptRelayToken(override, "CROSS_SESSION_RELAY_TOKEN env")
   const relayEnv = env.RELAY_TOKEN?.trim()
-  if (relayEnv) return relayEnv
-  return readConfig().token
+  if (relayEnv) return adoptRelayToken(relayEnv, "RELAY_TOKEN env")
+  const stored = readConfig().token
+  if (stored === null) return null
+  return adoptRelayToken(stored, `config file ${getConfigPath()} (field "token")`)
 }
 
 /** Operator-configured relay host allowlist (empty = every connect refused). */
@@ -122,7 +130,7 @@ export async function writeRelayUrl(
   const config = readConfig()
   config.current = url
   if (token !== undefined) {
-    config.token = token
+    config.token = adoptRelayToken(token, "writeRelayUrl token argument")
   }
   if (!config.history.includes(url)) {
     config.history.unshift(url)

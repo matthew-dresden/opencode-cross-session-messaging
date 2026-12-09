@@ -2,10 +2,17 @@ import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { PluginInput } from "@opencode-ai/plugin"
 import { PLUGIN_ID } from "./constants.ts"
+import { redactValue, scrub } from "./redact.ts"
 import { getStateDir } from "./xdg.ts"
 
 type Client = PluginInput["client"]
 type Level = "debug" | "info" | "warn" | "error"
+
+/**
+ * What a log line carries in place of its fields when they cannot be
+ * redacted. Fail closed: the raw object is never serialised instead.
+ */
+const REDACTION_FAILED = "[fields dropped: redaction failed]"
 
 let client: Client | null = null
 let logPath: string | null = null
@@ -23,24 +30,29 @@ export function initLogger(c: Client | null): void {
   client = c
 }
 
+/**
+ * The plugin log's one write path. Fields are redacted (strings, keys,
+ * Errors with their stack and cause chain) before they are serialised, and
+ * the finished line is scrubbed again at the sink, so a registered secret
+ * reaches the file in no form (src/redact.ts).
+ */
 function emit(level: Level, tag: string, extra?: unknown): void {
-  const payload = extra === undefined ? "" : ` ${safeStringify(extra)}`
+  let payload = ""
+  if (extra !== undefined) {
+    try {
+      payload = ` ${JSON.stringify(redactValue(extra))}`
+    } catch {
+      payload = ` ${REDACTION_FAILED}`
+    }
+  }
   const ts = new Date().toISOString()
   const line = `${ts} [${level}] ${PLUGIN_ID}: ${tag}${payload}\n`
   try {
-    appendFileSync(getLogPath(), line)
+    appendFileSync(getLogPath(), scrub(line))
   } catch {
     /* ignore write failures */
   }
   void client
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
 }
 
 export function getLogFilePath(): string {

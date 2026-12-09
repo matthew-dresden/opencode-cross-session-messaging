@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { promises as fs } from "node:fs"
 import { dirname, join } from "node:path"
-import { abortableSleep } from "./abort.ts"
+import { abortableSleep, AbortError } from "./abort.ts"
 import { MESSAGES_DIR_NAME, RESPONSE_POLL_MS } from "./constants.ts"
 import { AskTimeoutError } from "./types.ts"
 import { getStateDir } from "./xdg.ts"
@@ -51,9 +51,7 @@ export async function pollForResponse(
   const start = Date.now()
   while (true) {
     if (opts.abort?.aborted) {
-      const err = new Error("Aborted")
-      err.name = "AbortError"
-      throw err
+      throw new AbortError()
     }
     try {
       const raw = await fs.readFile(resPath, "utf8")

@@ -6,11 +6,20 @@ import {
   writeRelayUrl,
 } from "../config.ts"
 import { log } from "../logger.ts"
+import { errText, scrub, scrubOutcome } from "../redact.ts"
 import type { RelayUrlDecision } from "../relayPolicy.ts"
 import { validateRelayUrl } from "../relayPolicy.ts"
-import { isWeakRelayToken, MIN_RECOMMENDED_TOKEN_CHARS } from "../relay/token.ts"
+import {
+  adoptRelayToken,
+  InvalidRelayTokenError,
+  isWeakRelayToken,
+  MIN_RECOMMENDED_TOKEN_CHARS,
+} from "../relay/token.ts"
 import type { DelegatingTransport } from "../transport/delegating.ts"
 import type { ToolOutcome } from "./registerSession.ts"
+
+/** Where an explicit token handed to this tool comes from, named in a refusal. */
+const TOKEN_ARGUMENT_SOURCE = "connect_relay token argument"
 
 export interface ConnectRelayDeps {
   transport: DelegatingTransport
@@ -56,6 +65,10 @@ function remediationFor(decision: RelayUrlDecision, url: string): string {
  * message; nothing is persisted on refusal. The allowlist itself is NOT
  * writable through any tool: the calling model must never be able to widen
  * its own relay permissions.
+ *
+ * Token hygiene: an explicit token is registered with the scrubber and
+ * shape-checked before anything connects or persists; a malformed one is
+ * refused whole (typed, naming the source and reason, never the value).
  */
 export async function connectRelayCore(
   deps: ConnectRelayDeps,
@@ -68,11 +81,14 @@ export async function connectRelayCore(
     log.warn("connect_relay:refused", { url, code: decision.code })
     return {
       title: "refused",
-      output: `connect_relay error: ${decision.message}. ${remediationFor(decision, url)}`,
+      output: scrub(`connect_relay error: ${decision.message}. ${remediationFor(decision, url)}`),
     }
   }
   try {
-    const effectiveToken = token ?? getRelayToken() ?? undefined
+    const effectiveToken =
+      token === undefined
+        ? (getRelayToken() ?? undefined)
+        : adoptRelayToken(token, TOKEN_ARGUMENT_SOURCE)
     let weakNotice = ""
     // Weak-token warning (W1-U2c item G): a short explicit/env/config token
     // is warned about loudly but still used (never warn-then-refuse).
@@ -93,7 +109,15 @@ export async function connectRelayCore(
       output: `Connected to relay: ${url}.${weakNotice}`,
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = errText(err)
+    if (err instanceof InvalidRelayTokenError) {
+      log.warn("connect_relay:token-refused", {
+        url,
+        source: err.source,
+        reason: err.reason,
+      })
+      return { title: "refused", output: `connect_relay error: ${msg}` }
+    }
     log.warn("connect_relay:fail", { url, error: msg })
     return {
       title: "connect failed",
@@ -126,7 +150,7 @@ export function createConnectRelayTool(
         ),
     },
     async execute(args) {
-      return connectRelayCore(deps, args.url, args.token)
+      return scrubOutcome(await connectRelayCore(deps, args.url, args.token))
     },
   })
 }

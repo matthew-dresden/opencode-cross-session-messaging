@@ -55,3 +55,43 @@ export const RELAY_HTTP_POLL_MS = 1_000
 
 /** How often to auto-discover and register local sessions with the transport. */
 export const SESSION_DISCOVERY_MS = 10_000
+
+/**
+ * Secret hygiene (src/redact.ts, src/relay/token.ts). Every secret the plugin
+ * loads (the relay token) is registered with the scrubber and every error,
+ * log field and tool output is scrubbed of it at one choke point.
+ */
+
+/**
+ * The shortest secret (or separated segment of one) the scrubber registers.
+ * Replacing a handful of characters everywhere would garble ordinary text,
+ * so a relay token shorter than this is refused at load (reason `too-short`)
+ * rather than left unscrubbable.
+ */
+export const MIN_SECRET_CHARS = 8
+
+/** At most this many whitespace/control-separated segments of one secret are registered. */
+export const MAX_SEGMENTS_PER_SECRET = 16
+
+/**
+ * Registry bounds. The registry never evicts (evicting would turn a covered
+ * secret back into a leakable one): a registration that would exceed either
+ * bound is refused whole, with a typed error. A process restart clears it.
+ */
+export const MAX_REGISTRY_ENTRIES = 4096
+export const MAX_REGISTRY_CHARS = 1_048_576
+
+/** The longest relay token accepted at load; a longer value is refused (reason `too-long`) and registered whole, without segments. */
+export const MAX_RELAY_TOKEN_CHARS = 512
+
+/**
+ * The one masking rule for a secret shown to a human: a secret shorter than
+ * MASK_MIN_LENGTH characters reveals NOTHING; a longer one reveals at most
+ * its last MASK_VISIBLE_CHARS characters, never a leading character.
+ * Characters are Unicode code points. Applied only by `maskSecret`.
+ */
+export const MASK_MIN_LENGTH = 16
+export const MASK_VISIBLE_CHARS = 4
+
+/** Nesting bound for redactValue and for an error cause chain: deep enough for any real chain, finite so a hostile structure cannot stall a log call. */
+export const MAX_REDACT_DEPTH = 16

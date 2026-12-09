@@ -92,6 +92,55 @@ registry, request/response, relay-config, and token files are owner-only
   Generated tokens are 256-bit; operator-supplied tokens should be
   comparable in strength, and the env or token-file channels are preferred
   over `--token`, which is visible in the local process list.
+- **Token material is scrubbed at one choke point** (`src/redact.ts`):
+  every relay token, from every source (the `connect_relay` argument, both
+  env vars, the config file, `--token`, the token file), is registered with
+  the scrubber before it is validated, so even a refused value is covered.
+  Every error message the plugin builds (`ScrubbedError`), every log field
+  and log line (the plugin log, the relay server log, the relay CLI output),
+  every tool output string (V1 and V2, replies included) and the relay
+  server's own error responses are scrubbed there: a registered token is
+  replaced by `[REDACTED]` in messages, stacks, `cause` chains, serialised
+  errors and log lines, and any `Bearer <token>` is scrubbed even when it
+  was never registered. This matters because on Node 22 `Headers.set` and
+  `fetch` throw an error whose message contains a malformed header value
+  (Bun's does not); host errors from the relay transport are replaced by a
+  scrubbed copy at its single network boundary
+  (`src/transport/relayFetch.ts`). The guarantee is "registered tokens and
+  Bearer tokens", not "any secret-looking text". A log line whose fields
+  cannot be redacted is written with `[fields dropped: redaction failed]`
+  instead, never from the raw object.
+  - **Malformed tokens are refused whole** at load with a typed
+    `InvalidRelayTokenError` whose message names the source (for example
+    `RELAY_TOKEN env`, `config file <path> (field "token")`,
+    `connect_relay token argument`, `--token option`) and a reason class,
+    never the value; nothing is trimmed, dropped or defaulted past it
+    (a token file's surrounding whitespace is still trimmed, as before).
+    A token must be visible ASCII (`0x21`-`0x7E`), at least
+    `MIN_SECRET_CHARS` (8) and at most `MAX_RELAY_TOKEN_CHARS` (512)
+    characters. Reason classes, in precedence order: `too-long`;
+    `control-character` (below `0x20` or `0x7f`: NUL, CR, LF, TAB, DEL);
+    `whitespace` (a space); `non-ascii`; `too-short` (the scrubber ignores
+    anything shorter, so such a token is refused rather than left
+    unscrubbable); `registry-full` (see below). Plugin init, the
+    `connect_relay` tool, the relay server start and the config persistence
+    all apply it; a malformed token appearing in the config while the daemon
+    runs is logged once (`plugin:poller:relay-token-refused`) and the live
+    transport is left unchanged. Tokens of 8-15 characters are still
+    accepted with the existing weak-token warning.
+  - **Bounded registry, fail closed**: at most `MAX_REGISTRY_ENTRIES` (4096)
+    strings and `MAX_REGISTRY_CHARS` (1048576) characters, plus at most
+    `MAX_SEGMENTS_PER_SECRET` (16) separated segments per secret. It never
+    evicts (an evicted secret would become leakable again): a registration
+    that would exceed a bound is refused whole as `registry-full`; restart
+    the host to clear it.
+  - **Masking**: the only code that may show part of a secret is
+    `maskSecret`. A secret shorter than `MASK_MIN_LENGTH` (16) characters
+    shows `****`; a longer one shows `****...` plus its last
+    `MASK_VISIBLE_CHARS` (4) characters (Unicode code points), never a
+    leading character. Today the only place a token tail appears is the
+    `tokenHint` field of the `relay:transport:init` log line. All the
+    constants live in `src/constants.ts`.
 - **Loopback-default bind**: the relay binds `127.0.0.1` unless the operator
   passes an explicit `--host`; binding a wider interface is a deliberate
   operator decision.
@@ -178,7 +227,8 @@ src/
 ├── constants.ts             # PLUGIN_ID, timeouts, backoff, TTL, file layout constants
 ├── types.ts                 # RegistryEntry / Registry / param interfaces / Error subclasses
 ├── xdg.ts                   # XDG_STATE_HOME resolution + getRegistryPath()
-├── logger.ts                # Logger helper with PLUGIN_ID tag
+├── logger.ts                # Logger helper with PLUGIN_ID tag (redacts every field, scrubs every line)
+├── redact.ts                # Secret scrubbing choke point: registry, scrub, ScrubbedError, maskSecret
 ├── registry.ts              # Atomic file I/O + in-process mutex chain
 ├── fileTransport.ts         # File-based IPC: request/response file write, read, poll
 ├── inbox.ts                 # InboxWatcher — polls messages/ directory, processes inbound requests
@@ -206,7 +256,8 @@ index.ts
 │                            → registry.ts (validation)
 ├── inbox.ts                 → fileTransport.ts, askAndWaitForReply.ts, registry.ts
 ├── eventHooks.ts            → registry.ts
-├── logger.ts                → constants.ts
+├── logger.ts                → constants.ts, redact.ts
+├── redact.ts                → constants.ts
 └── constants.ts (leaf node)
 ```
 

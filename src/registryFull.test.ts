@@ -43,7 +43,7 @@ async function runProbe(envToken: string, argToken: string): Promise<{ result: P
 }
 
 describe("registry-full refusal", () => {
-  test("every load path and connect_relay refuse a fresh token with the typed registry-full reason, never echoing it", async () => {
+  test("the env load path, the server resolver, the RelayTransport constructor and connect_relay refuse a fresh token with the typed registry-full reason, and the refusals, stdout, stderr and log carry no fragment of it", async () => {
     const envToken = makeSecret(110)
     const argToken = makeSecret(111)
     const { result, stdout, stderr, stateDir } = await runProbe(envToken, argToken)

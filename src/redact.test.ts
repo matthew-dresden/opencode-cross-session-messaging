@@ -30,7 +30,7 @@ import {
   nodeHeadersError,
 } from "./secretFixtures.test.ts"
 
-/** A secret of exactly `chars` code points: a distinctive head, a varied body and a distinctive tail. */
+/** A secret of `chars` code points (asserted in the helper): a distinctive head, a varied body and a distinctive tail. */
 function secretOfLength(chars: number): string {
   const head = "qZxlead"
   const tail = "tail"
@@ -60,18 +60,18 @@ describe("the documented constants", () => {
 })
 
 describe("maskSecret", () => {
-  test("a secret one character below MASK_MIN_LENGTH reveals nothing", () => {
+  test("a secret one character below MASK_MIN_LENGTH masks to the placeholder", () => {
     expect(maskSecret(secretOfLength(MASK_MIN_LENGTH - 1))).toBe(MASK_PLACEHOLDER)
   })
 
-  test("a secret of exactly MASK_MIN_LENGTH reveals exactly the last MASK_VISIBLE_CHARS characters and no leading character", () => {
+  test("a secret of MASK_MIN_LENGTH characters masks to the placeholder, an ellipsis and its last MASK_VISIBLE_CHARS characters, without its first two characters", () => {
     const secret = secretOfLength(MASK_MIN_LENGTH)
     const masked = maskSecret(secret)
     expect(masked).toBe(`${MASK_PLACEHOLDER}...${secret.slice(-MASK_VISIBLE_CHARS)}`)
     expect(masked.includes(secret.slice(0, 2))).toBe(false)
   })
 
-  test("longer secrets reveal only the last MASK_VISIBLE_CHARS characters and the output never grows with the secret", () => {
+  test("longer secrets mask to the placeholder, an ellipsis and their last MASK_VISIBLE_CHARS characters, at a constant output length", () => {
     for (const chars of [MASK_MIN_LENGTH + 1, MASK_MIN_LENGTH * 4, 10_000]) {
       const secret = secretOfLength(chars)
       const masked = maskSecret(secret)
@@ -80,7 +80,7 @@ describe("maskSecret", () => {
     }
   })
 
-  test("everything below the minimum reveals nothing (an 8-character secret included)", () => {
+  test("secrets of 1, 4, 7, 8, 12 and MASK_MIN_LENGTH - 1 characters mask to the placeholder", () => {
     for (const chars of [1, 4, 7, 8, 12, MASK_MIN_LENGTH - 1]) {
       expect(maskSecret(secretOfLength(chars))).toBe(MASK_PLACEHOLDER)
     }
@@ -92,7 +92,7 @@ describe("maskSecret", () => {
     }
   })
 
-  test("counts and slices by Unicode code points, never splitting a multi-byte character", () => {
+  test("counts and slices by Unicode code points, leaving no lone surrogate in the masked output", () => {
     for (const glyph of ["\u{1F511}", "\u{4E2D}"]) {
       expect(maskSecret(glyph.repeat(MASK_MIN_LENGTH - 1))).toBe(MASK_PLACEHOLDER)
       const masked = maskSecret(glyph.repeat(MASK_MIN_LENGTH))
@@ -107,7 +107,7 @@ describe("maskSecret", () => {
 })
 
 describe("SecretRegistry bounds", () => {
-  test("registers the value, its JSON-escaped form and each separated segment of at least MIN_SECRET_CHARS", () => {
+  test("registers the value, its JSON-escaped form and the separated segments of at least MIN_SECRET_CHARS, and scrubs an echo of the value, its escaped form and a segment", () => {
     const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
     const secret = makeSecret(1, "\n")
     registry.register(secret)
@@ -118,7 +118,7 @@ describe("SecretRegistry bounds", () => {
     expect(out).toContain(REDACTED)
   })
 
-  test("values and segments shorter than MIN_SECRET_CHARS are not registered, so ordinary text is never garbled", () => {
+  test("a value shorter than MIN_SECRET_CHARS is not registered, and text containing it is left unchanged", () => {
     const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
     const short = "x".repeat(MIN_SECRET_CHARS - 1)
     registry.register(short)
@@ -126,7 +126,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.scrub(`text with ${short} inside`)).toBe(`text with ${short} inside`)
   })
 
-  test("re-registering the same secret adds nothing (deduplicated)", () => {
+  test("re-registering the same secret leaves the registry size unchanged (deduplicated)", () => {
     const registry = new SecretRegistry({ maxEntries: 64, maxChars: 4096 })
     registry.register(makeSecret(2))
     const size = registry.size
@@ -134,7 +134,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.size).toBe(size)
   })
 
-  test("a many-segment secret registers at most MAX_SEGMENTS_PER_SECRET segments (each with its escaped form) plus the value", () => {
+  test("a 200-segment secret registers between 1 + MAX_SEGMENTS_PER_SECRET and 2 + 2 * MAX_SEGMENTS_PER_SECRET entries", () => {
     const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
     const segments = Array.from({ length: 200 }, (_, i) => `segment${String(i).padStart(4, "0")}`)
     registry.register(segments.join("\n"))
@@ -142,7 +142,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.size).toBeGreaterThanOrEqual(1 + MAX_SEGMENTS_PER_SECRET)
   })
 
-  test("segment MAX_SEGMENTS_PER_SECRET + 1 is NOT registered: the registry holds exactly the value, its escaped form and the first MAX segments", () => {
+  test("the segment after the first MAX_SEGMENTS_PER_SECRET is not registered: the registry size is 2 + MAX_SEGMENTS_PER_SECRET and the last segment is not scrubbed", () => {
     const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
     const segments = Array.from({ length: MAX_SEGMENTS_PER_SECRET + 1 }, (_, i) => `segment${String(i).padStart(4, "0")}`)
     registry.register(segments.join("\n"))
@@ -153,7 +153,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.scrub(`echo ${last} end`)).toBe(`echo ${last} end`)
   })
 
-  test("a value over maxSegmentedChars is registered whole, with no segments", () => {
+  test("a value over maxSegmentedChars registers at most two entries (itself and its escaped form) and is scrubbed from an echo", () => {
     const registry = new SecretRegistry({ maxEntries: MAX_REGISTRY_ENTRIES, maxChars: MAX_REGISTRY_CHARS })
     const value = Array.from({ length: 5000 }, (_, i) => `seg${String(i).padStart(5, "0")}`).join("\n")
     registry.register(value, { maxSegmentedChars: 512 })
@@ -161,7 +161,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.scrub(`echo ${value} end`)).toBe(`echo ${REDACTED} end`)
   })
 
-  test("a full registry REFUSES with a typed error, registers nothing of the refused secret, and never evicts", () => {
+  test("a full registry refuses with a typed error, leaves the refused secret unregistered, and keeps scrubbing the secrets it already holds", () => {
     const registry = new SecretRegistry({ maxEntries: 3, maxChars: 4096 })
     const first = makeSecret(3)
     registry.register(first)
@@ -185,7 +185,7 @@ describe("SecretRegistry bounds", () => {
     expect(registry.scrub(`not registered ${refused}`)).toContain(refused)
   })
 
-  test("the character budget is enforced all-or-nothing as well", () => {
+  test("a registration over the character budget throws and leaves the registry size unchanged", () => {
     const registry = new SecretRegistry({ maxEntries: 64, maxChars: 40 })
     registry.register("a".repeat(30))
     expect(() => registry.register("b".repeat(30))).toThrow(SecretRegistryFullError)
@@ -193,7 +193,7 @@ describe("SecretRegistry bounds", () => {
   })
 })
 
-/** A distinct plain-ASCII secret of exactly `length` characters (one registry entry: no separators, no escapes). */
+/** A distinct plain-ASCII secret of `length` characters (one registry entry: no separators, no escapes). */
 function plainSecret(index: number, length: number): string {
   return `s${String(index).padStart(6, "0")}`.padEnd(length, "x")
 }
@@ -209,14 +209,14 @@ describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
     expect(MASK_VISIBLE_CHARS).toBe(4)
   })
 
-  test("accepts exactly MAX_REGISTRY_ENTRIES entries and refuses the next with the typed error", () => {
+  test("accepts MAX_REGISTRY_ENTRIES entries, refuses the next with the typed error, and does not refuse re-registering a member", () => {
     const registry = new SecretRegistry()
     for (let i = 0; i < MAX_REGISTRY_ENTRIES; i += 1) registry.register(plainSecret(i, MIN_SECRET_CHARS))
     expect(registry.size).toBe(MAX_REGISTRY_ENTRIES)
     const refused = plainSecret(MAX_REGISTRY_ENTRIES, MIN_SECRET_CHARS)
     expect(() => registry.register(refused)).toThrow(SecretRegistryFullError)
     expect(registry.size).toBe(MAX_REGISTRY_ENTRIES)
-    // Nothing is evicted: the first and the last accepted entries are still scrubbed, the refused one is not registered.
+    // No entry is evicted: the first and the last accepted entries are still scrubbed, and the refused one is not registered.
     expect(registry.scrub(`a ${plainSecret(0, MIN_SECRET_CHARS)} b ${plainSecret(MAX_REGISTRY_ENTRIES - 1, MIN_SECRET_CHARS)}`)).toBe(`a ${REDACTED} b ${REDACTED}`)
     expect(registry.scrub(refused)).toContain(refused)
     // Re-registering a member needs no room, so it is not refused.
@@ -225,7 +225,7 @@ describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
     }).not.toThrow()
   })
 
-  test("accepts up to exactly MAX_REGISTRY_CHARS characters (exact fit) and refuses the next character budget overrun", () => {
+  test("accepts secrets up to a total of MAX_REGISTRY_CHARS characters (an exact fit) and refuses a registration that overruns the budget", () => {
     const registry = new SecretRegistry()
     const block = 1024
     const blocks = Math.floor((MAX_REGISTRY_CHARS - MIN_SECRET_CHARS) / block)
@@ -238,19 +238,19 @@ describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
     registry.register(plainSecret(blocks, Math.max(remainder, MIN_SECRET_CHARS)))
     used += Math.max(remainder, MIN_SECRET_CHARS)
     expect(used).toBe(MAX_REGISTRY_CHARS - MIN_SECRET_CHARS)
-    // Exactly MIN_SECRET_CHARS of budget left: one character more is refused, whole.
+    // MIN_SECRET_CHARS of budget left: a secret one character longer is refused.
     const sizeBefore = registry.size
     expect(() => registry.register(plainSecret(blocks + 3, MIN_SECRET_CHARS + 1))).toThrow(SecretRegistryFullError)
     expect(registry.size).toBe(sizeBefore)
-    // Exactly MIN_SECRET_CHARS left: an exact-fit secret is accepted ...
+    // MIN_SECRET_CHARS left: a secret of that length fits ...
     registry.register(plainSecret(blocks + 1, MIN_SECRET_CHARS))
     const size = registry.size
-    // ... and the budget is now spent: the next secret is refused whole.
+    // ... and the budget is now spent: the next secret is refused.
     expect(() => registry.register(plainSecret(blocks + 2, MIN_SECRET_CHARS))).toThrow(SecretRegistryFullError)
     expect(registry.size).toBe(size)
   })
 
-  test("a single value of exactly MAX_REGISTRY_CHARS fits; one character more is refused before anything is derived from it", () => {
+  test("a plain-ASCII value of MAX_REGISTRY_CHARS characters registers as one entry; one character more is refused and the registry stays empty", () => {
     const fits = new SecretRegistry()
     fits.register("a".repeat(MAX_REGISTRY_CHARS))
     expect(fits.size).toBe(1)
@@ -284,7 +284,7 @@ describe("scrub", () => {
     expect(registry.scrub(`x ${outer} y`)).toBe(`x ${REDACTED} y`)
   })
 
-  test("scrubs an UNREGISTERED credential in Bearer form, in any letter case", () => {
+  test("scrubs an UNREGISTERED credential in Bearer form, in Bearer, bearer and BEARER case", () => {
     const unregistered = makeSecret(8)
     for (const scheme of ["Bearer", "bearer", "BEARER"]) {
       assertNoSecret(scheme, unregistered, scrub(`oops ${scheme} ${unregistered} tail`))
@@ -301,7 +301,7 @@ describe("scrub", () => {
 })
 
 describe("redactValue", () => {
-  test("scrubs strings, object keys and array members at any depth", () => {
+  test("scrubs strings, object keys and array members in a nested object and array", () => {
     const secret = makeSecret(9, "\n")
     registerSecret(secret)
     const out = JSON.stringify(
@@ -310,7 +310,7 @@ describe("redactValue", () => {
     assertNoSecret("redactValue plain", secret, out)
   })
 
-  test("turns an Error into a plain object carrying name, message, stack, code and a 3-deep cause chain, all scrubbed", () => {
+  test("turns an Error into a plain object carrying name, message, stack, code and a 3-deep cause chain, with the registered secret absent from the serialised result", () => {
     const secret = makeSecret(10, "\n")
     registerSecret(secret)
     const err = new Error(`top ${secret}`, {
@@ -338,7 +338,7 @@ describe("redactValue", () => {
     expect(text).toContain("[binary]")
   })
 
-  test("is cycle-safe and depth-bounded", () => {
+  test("marks a cycle as [circular] and a 200-deep chain as [max-depth]", () => {
     const cyclic: Record<string, unknown> = { name: "loop" }
     cyclic.self = cyclic
     expect(JSON.stringify(redactValue(cyclic))).toContain("[circular]")
@@ -347,7 +347,7 @@ describe("redactValue", () => {
     expect(JSON.stringify(redactValue(deep))).toContain("[max-depth]")
   })
 
-  test("a throwing getter is reported as unreadable and never leaks", () => {
+  test("a throwing getter is reported as unreadable and its secret-bearing message is absent from the output", () => {
     const secret = makeSecret(12, "\n")
     registerSecret(secret)
     const hostile = {}
@@ -362,14 +362,14 @@ describe("redactValue", () => {
     assertNoSecret("hostile getter", secret, text)
   })
 
-  test("throws (so a caller can fail CLOSED) when the structure itself cannot be enumerated", () => {
+  test("throws (so a caller can fail CLOSED) when the structure itself is not enumerable (a Proxy whose getPrototypeOf throws)", () => {
     const hostile = new Proxy({}, { getPrototypeOf() { throw new Error("no prototype") } })
     expect(() => redactValue({ nested: hostile })).toThrow()
   })
 })
 
 describe("errText", () => {
-  test("returns the scrubbed message of an Error, the scrubbed text of anything else", () => {
+  test("returns the scrubbed message of an Error and the scrubbed text of other values", () => {
     const secret = makeSecret(13, "\n")
     registerSecret(secret)
     assertNoSecret("errText Error", secret, errText(nodeHeadersError(`Bearer ${secret}`)))
@@ -380,7 +380,7 @@ describe("errText", () => {
 })
 
 describe("ScrubbedError", () => {
-  test("scrubs its message and its whole cause chain at construction, and is a real Error", () => {
+  test("scrubs its message and a four-link cause chain at construction, and is an Error instance", () => {
     const secret = makeSecret(14, "\n")
     registerSecret(secret)
     const err = new ScrubbedError(`outer ${secret}`, {
@@ -424,7 +424,7 @@ describe("scrubError", () => {
 })
 
 describe("scrubOutcome", () => {
-  test("scrubs title and output and keeps every other field", () => {
+  test("scrubs title and output and keeps the extra field", () => {
     const secret = makeSecret(17, "\n")
     registerSecret(secret)
     const out = scrubOutcome({ title: `t ${secret}`, output: `o ${secret}`, extra: 1 })
@@ -434,7 +434,7 @@ describe("scrubOutcome", () => {
 })
 
 describe("a very long secret", () => {
-  test("is scrubbed whole from an echo, without enumerating its segments", () => {
+  test("a 64 KiB secret registered with maxSegmentedChars is scrubbed from an echo of the host error", () => {
     const secret = makeLongSecret()
     expect(secret.length).toBeGreaterThanOrEqual(64 * 1024)
     registerSecret(secret, { maxSegmentedChars: 512 })

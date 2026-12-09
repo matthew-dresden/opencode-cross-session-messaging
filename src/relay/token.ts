@@ -14,16 +14,17 @@ import { getStateDir } from "../xdg.ts"
  *   3. token file `<stateDir>/opencode/cross-session-relay-token` (0600)
  *   4. generate a cryptographically random token and persist it 0600
  *
- * This module does not log the token: callers print only the file path or the
+ * This module does not log the token: callers print the file path or the
  * source descriptor (`tokenSourceDescription`). (The one deliberate log of
  * token-derived text is the masked tail of `maskSecret`, in the
  * transport-init log line.)
  *
  * The token that wins resolution goes through `adoptRelayToken`: it is
  * registered with the scrubber (src/redact.ts) BEFORE it is validated, so a
- * refused value is scrubbed from the errors, logs and tool outputs that pass
- * through the choke point, and a malformed value is refused whole with a typed
- * `InvalidRelayTokenError` (names the source and a reason class, never the
+ * refused value of MIN_SECRET_CHARS or more characters is scrubbed from the
+ * errors, logs and tool outputs that pass through the choke point (a shorter
+ * value is not registered), and a malformed value is refused with a typed
+ * `InvalidRelayTokenError` (names the source and a reason class, not the
  * value). A refused token is not dropped, defaulted or replaced by a later
  * source.
  *
@@ -32,7 +33,7 @@ import { getStateDir } from "../xdg.ts"
  * source that is empty after trimming counts as unset; the client side
  * (src/config.ts) trims the two env vars the same way, while the
  * `connect_relay` argument, the config-file token and the `writeRelayUrl`
- * argument are validated exactly as given (no trimming). `registry-full` is
+ * argument are validated as given (no trimming). `registry-full` is
  * checked first, because the token is registered before its shape is checked.
  */
 
@@ -46,7 +47,7 @@ export function isWeakRelayToken(token: string): boolean {
   return token.trim().length < MIN_RECOMMENDED_TOKEN_CHARS
 }
 
-/** Why a relay token is refused; `registry-full` means the scrubber cannot take it (see src/redact.ts bounds). */
+/** Why a relay token is refused; `registry-full` means the scrubber registry refused it (see src/redact.ts bounds). */
 export type RelayTokenRefusalReason =
   | "too-long"
   | "control-character"
@@ -57,7 +58,8 @@ export type RelayTokenRefusalReason =
 
 /**
  * Typed refusal of a malformed relay token. The message names the source and
- * the reason class only; the token text is never echoed.
+ * the reason class; the token text is not echoed (src/relay/tokenShape.test.ts,
+ * "refuses ${variant.name} with a typed error ...").
  */
 export class InvalidRelayTokenError extends ScrubbedError {
   readonly source: string
@@ -76,9 +78,9 @@ export class InvalidRelayTokenError extends ScrubbedError {
 /**
  * Why a relay token shape is unacceptable, or null when it is fine. Reason
  * classes in precedence order: too-long (over MAX_RELAY_TOKEN_CHARS);
- * control-character (anything below 0x20 or 0x7f: NUL, CR, LF, TAB, DEL);
+ * control-character (a character below 0x20, or 0x7f: NUL, CR, LF, TAB, DEL);
  * whitespace (a space); non-ascii (above 0x7e); too-short (below
- * MIN_SECRET_CHARS: the scrubber ignores anything shorter, so such a token
+ * MIN_SECRET_CHARS: the scrubber ignores a form that short, so such a token
  * is refused rather than left unscrubbable). A valid token is visible ASCII
  * (0x21-0x7e).
  */
@@ -93,8 +95,9 @@ export function relayTokenShapeReason(token: string): RelayTokenRefusalReason | 
 
 /**
  * The operator-facing detail the config poller logs next to a refusal, worded
- * by the actual reason: a full registry is not a malformed token, and any
- * other failure is not called one either. Never includes caller text.
+ * by the actual reason: a full registry is not a malformed token, and other
+ * failures are not called one either. The text is static plus the reason class
+ * (src/relay/tokenShape.test.ts, "an Error that is not a token refusal ...").
  */
 export function tokenRefusalDetail(err: unknown): string {
   if (err instanceof InvalidRelayTokenError) {
@@ -108,7 +111,7 @@ export function tokenRefusalDetail(err: unknown): string {
 
 /**
  * The single entry for a relay token: register it with the scrubber, then
- * refuse it whole (InvalidRelayTokenError naming `source`) when it is
+ * refuse it (InvalidRelayTokenError naming `source`) when it is
  * malformed. Returns the token unchanged.
  */
 export function adoptRelayToken(token: string, source: string): string {

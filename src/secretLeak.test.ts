@@ -1,10 +1,10 @@
 /**
  * End-to-end secret hygiene for the relay token. These tests assert that no
- * fragment of a fabricated relay token (the whole value, its JSON-escaped
+ * fragment of a fabricated relay token (the full value, its JSON-escaped
  * form, its segments of 8 or more characters, its 8-character windows that
- * hold no whitespace or control character (every window for a token under
- * 128 characters; for a longer one every Nth window, N = floor(length / 64),
- * see forbiddenFragments), its first four characters and its last four)
+ * hold no whitespace or control character (consecutive windows for a token
+ * under 128 characters; for a longer one windows N characters apart,
+ * N = floor(length / 64), see forbiddenFragments), its first four characters and its last four)
  * reaches a thrown error (message, stack, cause chain, own
  * properties, JSON), the plugin log, a tool output string, or the relay
  * server's 500 body and log. The one allowance is the masked tail on the
@@ -16,7 +16,7 @@
  * the exact Node message (see nodeHeadersError) so they are meaningful under
  * Bun, and src/redact.node.test.ts reproduces the real host error under Node.
  *
- * This file imports nothing from src/redact.ts: it drives the plugin the way
+ * This file has no imports from src/redact.ts: it drives the plugin the way
  * a user does (load paths, tools, transports, the relay server) and inspects
  * the outputs listed above.
  */
@@ -73,7 +73,7 @@ afterEach(() => {
   rmSync(stateDir, { recursive: true, force: true })
 })
 
-/** Everything the plugin logger wrote during this test. */
+/** The text the plugin logger wrote during this test. */
 function logDelta(): string {
   const path = getLogFilePath()
   if (!existsSync(path)) return ""
@@ -97,9 +97,9 @@ function refusalOf(fn: () => unknown): Error {
   throw new Error("expected a refusal, but nothing was thrown")
 }
 
-describe("a malformed token is refused whole at the connect_relay tool, V1 and V2", () => {
+describe("a malformed token is refused at the connect_relay tool, V1 and V2", () => {
   for (const variant of MALFORMED_VARIANTS) {
-    test(`V1 core: ${variant.name} is refused, nothing connects or persists, and no output carries it`, async () => {
+    test(`V1 core: ${variant.name} is refused, switchTo is not called, the token is not persisted, and the output and log carry no fragment of it`, async () => {
       const secret = variant.make(40)
       await setAllowedRelayHosts(["127.0.0.1"])
       let switched = 0
@@ -153,7 +153,7 @@ describe("connect_relay scrubs a host failure that echoes the token", () => {
   })
 })
 
-describe("the plugin logger scrubs every field shape of a registered secret", () => {
+describe("the plugin logger scrubs the field shapes exercised below (strings, nested objects, Errors, JSON text, stack, keys, AggregateError, tags) of a registered secret", () => {
   function registerThroughLoader(secret: string): void {
     // The legitimate way a secret enters the plugin: a load path. The load is
     // refused (malformed), but the value must already be covered.
@@ -185,7 +185,7 @@ describe("the plugin logger scrubs every field shape of a registered secret", ()
     })
   }
 
-  test("when redaction itself cannot run the line is still written, but never from the raw object (fail closed)", () => {
+  test("when redaction itself throws (a Proxy whose getPrototypeOf throws) the line is still written and the log carries no fragment of the secret (fail closed)", () => {
     const secret = makeSecret(44, "\n")
     registerThroughLoader(secret)
     const hostile = new Proxy({ leaked: secret }, { getPrototypeOf() { throw new Error(`prototype ${secret}`) } })
@@ -281,7 +281,7 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected a rejection")
 }
 
-describe("transport: every error path scrubs a well-formed token echoed by the host or the relay", () => {
+describe("transport: the error paths exercised below scrub a well-formed token echoed by the host or the relay", () => {
   for (const hostile of HOSTILE_CASES) {
     test(`${hostile.name}: thrown errors (message, stack, cause, JSON), the poll failure log and the HTTP-error log carry no token`, async () => {
       const secret = makeSecret(50)
@@ -310,7 +310,7 @@ describe("transport: every error path scrubs a well-formed token echoed by the h
     })
   }
 
-  test("a malformed token handed straight to the transport is refused with a typed error before any request is built", () => {
+  test("a malformed token handed straight to the transport is refused with a typed error by the constructor, before a request is built", () => {
     for (const variant of MALFORMED_VARIANTS) {
       const secret = variant.make(51)
       const err = refusalOf(() => new RelayTransport("http://127.0.0.1:7351", secret))
@@ -334,7 +334,7 @@ describe("transport: every error path scrubs a well-formed token echoed by the h
 })
 
 describe("the transport-init tokenHint boundary", () => {
-  /** A fabricated token of exactly `length` characters with a distinctive head and tail. */
+  /** A fabricated token of `length` characters with a distinctive head and tail. */
   function tokenOfLength(length: number, seed: string): string {
     const head = `${LEAD}${seed}`
     const tail = "W7q2"
@@ -352,7 +352,7 @@ describe("the transport-init tokenHint boundary", () => {
     return match![1]!
   }
 
-  test("a token below MASK_MIN_LENGTH shows nothing but the placeholder", () => {
+  test("a token below MASK_MIN_LENGTH (10 and 15 characters) logs the placeholder as its tokenHint", () => {
     for (const length of [10, 15]) {
       const token = tokenOfLength(length, `a${length}`)
       expect(token).toHaveLength(length)
@@ -362,13 +362,13 @@ describe("the transport-init tokenHint boundary", () => {
     }
   })
 
-  test("a token of exactly MASK_MIN_LENGTH (16) shows the last MASK_VISIBLE_CHARS (4) characters only", () => {
+  test("a 16-character token logs the placeholder, an ellipsis and its last four characters as its tokenHint", () => {
     const token = tokenOfLength(16, "b16")
     expect(token).toHaveLength(16)
     expect(hintFor(token)).toBe("****...W7q2")
   })
 
-  test("a longer token shows the same last four characters and no leading character", () => {
+  test("a 64-character token logs its last four characters as its tokenHint and not its leading characters", () => {
     const token = tokenOfLength(64, "c64")
     const hint = hintFor(token)
     expect(hint).toBe("****...W7q2")
@@ -377,7 +377,7 @@ describe("the transport-init tokenHint boundary", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tool outputs: V1 tool map and V2 definitions, every tool.
+// Tool outputs: V1 tool map and V2 definitions, the four tools.
 // ---------------------------------------------------------------------------
 
 function neverUsedTransport(): ITransport {
@@ -412,11 +412,11 @@ function v2Ctx(): Parameters<ReturnType<typeof buildV2Tools>[number]["execute"]>
   return { sessionID: "ses_self", agent: "a", messageID: "m", id: "i", signal: new AbortController().signal }
 }
 
-describe("tool outputs: every tool, V1 and V2, scrubs a token echoed by the transport", () => {
+describe("tool outputs: the four tools, V1 and V2, scrub a token echoed by the transport", () => {
   for (const hostile of HOSTILE_CASES) {
     test(`${hostile.name}: register_session, list_sessions, ask_session (lookup and ask failures) and connect_relay outputs`, async () => {
       const secret = makeSecret(60)
-      // Lookup works for the ask tool's second stage; every other path is hostile.
+      // Lookup works for the ask tool's second stage; the other paths are hostile.
       const harness = installFetch(hostile, secret, new Set(["/api/lookup"]))
       const relay = new RelayTransport(harness.url, secret)
       const delegating = new DelegatingTransport(relay)
@@ -447,7 +447,7 @@ describe("tool outputs: every tool, V1 and V2, scrubs a token echoed by the tran
 
         // connect_relay with the token as the stored/effective one: the switch
         // itself is hostile (the new transport's register fails), so the
-        // failure text carries whatever the host said.
+        // failure text carries the host's text.
         await setAllowedRelayHosts(["127.0.0.1"])
         await writeRelayUrl("http://127.0.0.1:7351", secret)
         outputs.push(await v1Connect.execute({ url: "http://127.0.0.1:7351" } as never, ctx))
@@ -538,7 +538,7 @@ describe("relay server: refusal at start, scrubbed error responses and log", () 
   const serverLog = (): string => (existsSync(serverLogPath()) ? readFileSync(serverLogPath(), "utf8") : "")
 
   for (const variant of MALFORMED_VARIANTS) {
-    test(`start() refuses ${variant.name} as the token option with a typed error and never binds`, () => {
+    test(`start() refuses ${variant.name} as the token option with a typed error that carries no fragment of it`, () => {
       const secret = variant.make(70)
       const s = new RelayServer({ port: 0, token: secret })
       const err = refusalOf(() => s.start())
@@ -548,7 +548,7 @@ describe("relay server: refusal at start, scrubbed error responses and log", () 
     })
   }
 
-  test("a 500 response and the server log never carry the token a failing handler echoes", async () => {
+  test("a 500 response and the server log carry no fragment of the token a failing handler echoes", async () => {
     const secret = makeSecret(71)
     server = new RelayServer({ port: 0, token: secret })
     server.start()
@@ -584,7 +584,7 @@ describe("relay server: refusal at start, scrubbed error responses and log", () 
     expect(serverLog()).toContain("reply req-1234")
   })
 
-  test("the weak-token and listening lines never carry the token", () => {
+  test("the weak-token and listening log lines carry no fragment of the token", () => {
     const secret = makeSecret(73)
     server = new RelayServer({ port: 0, token: secret })
     server.start()
@@ -592,7 +592,7 @@ describe("relay server: refusal at start, scrubbed error responses and log", () 
   })
 })
 
-describe("file persistence never stores a malformed token", () => {
+describe("file persistence refuses a malformed token and does not store it", () => {
   test("writeRelayUrl refuses a malformed token and leaves the config untouched", async () => {
     const secret = MALFORMED_VARIANTS[0]!.make(80)
     const err = await rejectionOf(writeRelayUrl("http://127.0.0.1:7351", secret))

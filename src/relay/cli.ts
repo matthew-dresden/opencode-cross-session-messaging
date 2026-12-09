@@ -6,7 +6,7 @@ import type { LogEvent } from "./core.ts"
 import { RelayServer } from "./server.ts"
 import { relayTokenPath, tokenSourceDescription } from "./token.ts"
 
-/** The CLI's console output goes through this function and `fail`; src/redactCallSites.test.ts requires every console call's argument to be a scrub() call. */
+/** The CLI's console output goes through this function and `fail`; src/redactCallSites.test.ts (rule 1) requires the argument of a console call to be a scrub() call. */
 function print(text: string): void {
   console.log(scrub(text))
 }

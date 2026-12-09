@@ -9,8 +9,9 @@ type Client = PluginInput["client"]
 type Level = "debug" | "info" | "warn" | "error"
 
 /**
- * What a log line carries in place of its fields when they cannot be
- * redacted. Fail closed: the raw object is never serialised instead.
+ * What a log line carries in place of its fields when redacting them throws.
+ * Fail closed: the raw object is not serialised instead (src/secretLeak.test.ts,
+ * "when redaction itself throws ... (fail closed)").
  */
 const REDACTION_FAILED = "[fields dropped: redaction failed]"
 

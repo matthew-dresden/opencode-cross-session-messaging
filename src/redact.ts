@@ -1,9 +1,10 @@
 /**
  * The scrubbing choke point for secret material (the relay token).
  *
- * The token that wins resolution on each side is registered here BEFORE it is
- * validated (src/relay/token.ts `adoptRelayToken`), so a refused value is
- * covered too. A registered secret is then replaced by [REDACTED] in:
+ * The token that wins resolution (on the client and on the server) is registered here BEFORE it is
+ * validated (src/relay/token.ts `adoptRelayToken`), so a refused value of
+ * MIN_SECRET_CHARS or more characters is scrubbed too (a shorter value is
+ * not registered: forms under MIN_SECRET_CHARS are skipped). A registered secret is then replaced by [REDACTED] in:
  *   - the plugin log        (src/logger.ts: redactValue on the fields, scrub on
  *                            the finished line)
  *   - plugin-built errors   (ScrubbedError scrubs message and cause chain at
@@ -21,8 +22,8 @@
  * session lists, lookups, ask results), which carry the authenticated
  * clients' own fields plus server-assigned ids and timestamps; the question
  * and reply text relayed between sessions; the files in the state directory
- * other than the plugin and relay server logs; and anything the host or
- * runtime prints itself. src/redactCallSites.test.ts discovers log sinks,
+ * other than the plugin and relay server logs; and what the host or
+ * runtime prints. src/redactCallSites.test.ts discovers log sinks,
  * error formatting, error constructions, throws, fetch calls and tool
  * execute returns from the source and fails if one of those bypasses this
  * module; it does not cover the other emit paths listed as scrubbed above.
@@ -30,34 +31,38 @@
  * Why it exists: on Node 22, Headers.set and fetch throw a TypeError whose
  * message embeds the offending header VALUE when it is malformed (interior
  * newline, CR, NUL, ...). Under Bun the host error carries no value, so the
- * plugin cannot rely on the runtime to keep the token out of its own errors.
+ * plugin does not rely on the runtime to keep the token out of its own errors.
  *
- * What is registered for each secret (a form shorter than MIN_SECRET_CHARS
- * is skipped): the value itself and its JSON-escaped form (how a serialised
- * log line carries control characters), at any length the registry bounds
- * allow; and, unless the
- * value is longer than the caller's maxSegmentedChars, up to
+ * What is registered for a secret (a form shorter than MIN_SECRET_CHARS is
+ * skipped): the value itself and its JSON-escaped form (how a serialised log
+ * line carries control characters), within the registry bounds; and, unless
+ * the value is longer than the caller's maxSegmentedChars, up to
  * MAX_SEGMENTS_PER_SECRET segments of at least MIN_SECRET_CHARS characters,
- * each with its own JSON-escaped form. Segments are the pieces left when the
- * value is split on runs of whitespace and control characters (a malformed
- * value echoed by a runtime may be split or re-wrapped, but each long piece is
- * still recognisable). A longer value is registered whole (within the
- * registry bounds), with its JSON-escaped form and no segments.
+ * with their JSON-escaped forms. Segments are the pieces left when the value
+ * is split on runs of whitespace and control characters (a malformed value
+ * echoed by a runtime may be split or re-wrapped, but a long piece is still
+ * recognisable). Pinned by src/redact.test.ts ("registers the value, its
+ * JSON-escaped form and the separated segments ..."; "the segment after the
+ * first MAX_SEGMENTS_PER_SECRET is not registered ..."). A longer value gets no segments; its own form and its
+ * JSON-escaped form are registered when both fit the registry bounds
+ * (both count against MAX_REGISTRY_CHARS).
  *
  * Bounds and eviction policy (fail closed): the registry holds at most
  * MAX_REGISTRY_ENTRIES strings and MAX_REGISTRY_CHARS characters and does not
  * evict - an evicted secret would silently become leakable. A registration
- * that would exceed a bound is refused whole (nothing partial is registered)
- * with SecretRegistryFullError; the caller must fail loudly. The registry is
+ * that would exceed a bound is refused with SecretRegistryFullError and the
+ * registry is left as it was; the caller must fail loudly. The registry is
  * process-wide; a restart clears it.
  *
- * As a backstop for a credential that was never registered: `Bearer`
- * (any letter case), whitespace and a run of at least MIN_SECRET_CHARS
+ * As a backstop for a credential that was not registered: `Bearer` (matched
+ * case-insensitively), whitespace and a run of at least MIN_SECRET_CHARS
  * characters that holds no whitespace, quote, angle bracket, comma or
- * semicolon is scrubbed regardless.
+ * semicolon is scrubbed too (src/redact.test.ts, "scrubs an UNREGISTERED
+ * credential in Bearer form ...").
  *
- * Erasable TypeScript only; the only imports are node:util and constants.ts,
- * so the module runs under Node's type stripping as well as under Bun.
+ * Erasable TypeScript; the imports are node:util and constants.ts, and
+ * src/redact.node.test.ts loads the module under Node's type stripping as well
+ * as under Bun.
  */
 import { types } from "node:util"
 import {
@@ -84,8 +89,8 @@ const BEARER = new RegExp(`\\bBearer\\s+[^\\s"'<>,;]{${MIN_SECRET_CHARS},}`, "gi
 
 /**
  * Thrown when a registration would exceed the registry bounds. Its text names
- * the bounds only. It extends Error, not ScrubbedError, because ScrubbedError
- * is defined below and this message carries no caller-supplied text;
+ * the bounds and no caller-supplied text. It extends Error, not ScrubbedError, because ScrubbedError
+ * is defined below;
  * adoptRelayToken converts it into a typed InvalidRelayTokenError.
  */
 export class SecretRegistryFullError extends Error {
@@ -104,11 +109,11 @@ export interface RegistryLimits {
 }
 
 export interface RegisterOptions {
-  /** A value longer than this is registered whole (within the registry bounds), without segments. */
+  /** A value longer than this gets no segments (its own form and JSON-escaped form are still subject to the registry bounds). */
   maxSegmentedChars?: number
 }
 
-/** A bounded, never-evicting set of secret strings that scrubs text of every member. */
+/** A set of secret strings with entry and character limits that does not evict; it scrubs text of its members. */
 export class SecretRegistry {
   private readonly secrets = new Set<string>()
   private readonly limits: RegistryLimits
@@ -125,10 +130,10 @@ export class SecretRegistry {
     return this.secrets.size
   }
 
-  /** Registers a secret and its derived forms, all or nothing. The empty string is ignored. */
+  /** Registers a secret and its derived forms together: a registration that would exceed a bound throws and leaves the registry as it was. The empty string is ignored. */
   register(value: string, { maxSegmentedChars = Number.POSITIVE_INFINITY }: RegisterOptions = {}): void {
     if (value.length === 0) return
-    // Fail before deriving anything from a value that can never fit.
+    // Fail before deriving forms from a value that does not fit the registry even on its own.
     if (value.length > this.limits.maxChars) {
       throw new SecretRegistryFullError(this.limits.maxEntries, this.limits.maxChars)
     }
@@ -161,7 +166,7 @@ export class SecretRegistry {
     if (fresh.size > 0) this.dirty = true
   }
 
-  /** Replaces each registered secret (longest first) and each run the BEARER pattern matches with a fixed marker. */
+  /** Replaces the registered secrets (longest first) and the runs the BEARER pattern matches with a fixed marker. */
   scrub(text: string): string {
     if (this.dirty) {
       this.ordered = [...this.secrets].sort((a, b) => b.length - a.length)
@@ -191,13 +196,13 @@ function textOf(value: unknown): string {
   }
 }
 
-/** Scrubs registered secrets and Bearer credentials from any value rendered as text. */
+/** Scrubs registered secrets and Bearer credentials from a value rendered as text. */
 export function scrub(text: unknown): string {
   return registry.scrub(textOf(text))
 }
 
 /**
- * The scrubbed message of a caught value: an Error's message, anything else
+ * The scrubbed message of a caught value: an Error's message, other values
  * rendered as text. Error text is put into log fields, tool outputs and
  * messages through this function; src/redactCallSites.test.ts flags
  * String(), template and `+` formatting of a caught value outside a choke
@@ -247,7 +252,7 @@ function copyError(err: unknown, depth: number): ScrubbedError {
  * An Error whose message and cause chain are scrubbed at construction. The
  * errors the plugin constructs outside this file are ScrubbedError itself or
  * a subclass of it (src/redactCallSites.test.ts flags a `new XError` or an
- * `extends` of anything else), so a secret registered before construction
+ * `extends` of a class outside the family), so a secret registered before construction
  * does not survive in the message or the cause chain.
  */
 export class ScrubbedError extends Error {
@@ -258,7 +263,7 @@ export class ScrubbedError extends Error {
 }
 
 /**
- * A scrubbed copy of any caught value, for errors that originate in the host
+ * A scrubbed copy of a caught value, for errors that originate in the host
  * (fetch, Headers): message, name, stack, string code and the cause chain are
  * scrubbed; other own properties are dropped. The chain is cut once its
  * depth exceeds MAX_REDACT_DEPTH.
@@ -267,7 +272,7 @@ export function scrubError(err: unknown): Error {
   return copyError(err, 0)
 }
 
-/** A tool outcome with its title and output scrubbed; every other field is kept. */
+/** A tool outcome with its title and output scrubbed; the other fields are kept (src/redact.test.ts, "scrubs title and output and keeps the extra field"). */
 export function scrubOutcome<T extends { title: string; output: string }>(outcome: T): T {
   return { ...outcome, title: scrub(outcome.title), output: scrub(outcome.output) }
 }
@@ -291,7 +296,7 @@ function plainObject(source: object, depth: number, ancestors: Set<unknown>, ski
   return out
 }
 
-/** An Error becomes a plain object: own properties, cause chain and AggregateError members all ride along, scrubbed. */
+/** An Error becomes a plain object: own properties, cause chain and AggregateError members are carried along, scrubbed. */
 function errorObject(err: Error, depth: number, ancestors: Set<unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {
     name: readProperty(err, "name", depth, ancestors),
@@ -338,14 +343,15 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
 }
 
 /**
- * A scrubbed copy of a log object (or any value) that is safe to
+ * A scrubbed copy of a log object (or another value) that is safe to
  * JSON.stringify. Depth is capped at MAX_REDACT_DEPTH and cycles are cut, but
- * the total work is not bounded: a sub-structure reachable by several paths
- * is walked once per path and wide arrays are not limited. Its only non-test
- * caller is the plugin logger (src/logger.ts). Strings and object keys are
+ * the work grows with the number of paths to a shared sub-structure, which
+ * is walked once per path (one probe, 8 references per level: 0.4, 0.7 and
+ * 2.1 ms at depths 3, 4 and 5), and the code applies no width limit. In the shipped
+ * sources it is called from the plugin logger (src/logger.ts). Strings and object keys are
  * scrubbed, Errors become plain objects (cause chain and AggregateError
  * members included), binary values become a fixed placeholder. A value whose
- * structure cannot even be enumerated (a hostile Proxy) throws, and the
+ * structure is not enumerable (a hostile Proxy) throws, and the
  * caller must fail closed and not serialise the raw value instead.
  */
 export function redactValue(value: unknown): unknown {

@@ -67,8 +67,8 @@ function remediationFor(decision: RelayUrlDecision, url: string): string {
  * its own relay permissions.
  *
  * Token hygiene: an explicit token is registered with the scrubber and
- * shape-checked before anything connects or persists; a malformed one is
- * refused whole (typed, naming the source and reason, never the value).
+ * shape-checked before a connection or a persistence step; a malformed one is
+ * refused (typed, naming the source and reason, not the value).
  */
 export async function connectRelayCore(
   deps: ConnectRelayDeps,

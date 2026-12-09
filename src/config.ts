@@ -92,9 +92,11 @@ export function getRelayHistory(): string[] {
  * the config file (written by connect_relay). Null when nothing is set.
  *
  * The effective token is registered with the scrubber and shape-checked
- * (`adoptRelayToken`): a malformed token is refused whole with an
- * `InvalidRelayTokenError` naming the source, never the value; the refusal
- * is not skipped in favour of a later source.
+ * (`adoptRelayToken`): a malformed token is refused with an
+ * `InvalidRelayTokenError` that names the source and not the value; the
+ * refusal is not skipped in favour of a later source (pinned by
+ * src/relay/tokenShape.test.ts, "a refused token is not replaced by a
+ * lower-precedence source").
  */
 export function getRelayToken(
   env: NodeJS.ProcessEnv = process.env,

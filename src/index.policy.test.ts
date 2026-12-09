@@ -334,7 +334,7 @@ describe("plugin entry relay-policy wiring", () => {
 })
 
 describe("plugin entry relay-token refusal", () => {
-  // The plugin log caches its path on first use: read only what this test wrote.
+  // The plugin log caches its path on first use: read the part this test wrote (from an offset).
   function logSize(): number {
     return existsSync(getLogFilePath()) ? statSync(getLogFilePath()).size : 0
   }
@@ -342,7 +342,7 @@ describe("plugin entry relay-token refusal", () => {
     return existsSync(getLogFilePath()) ? readFileSync(getLogFilePath(), "utf8").slice(offset) : ""
   }
 
-  test("init refuses a malformed stored token with a typed error naming the config file, never the value", async () => {
+  test("init refuses a malformed stored token with a typed error naming the config file, without echoing it", async () => {
     const secret = makeSecret(100, "\n")
     mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
     writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: secret, allowedRelayHosts: [] }))
@@ -357,7 +357,7 @@ describe("plugin entry relay-token refusal", () => {
     for (const [label, text] of errorArtifacts(thrown)) assertNoSecret(`init refusal ${label}`, secret, text)
   })
 
-  test("a malformed token written to the config after init is refused loudly by the poller: no crash, one log line, no leak", async () => {
+  test("a malformed token written to the config after init is refused by the poller: the plugin keeps running, one refusal line is logged, and the log carries no fragment of the token", async () => {
     const secret = makeSecret(101, "\r\n")
     const hooks = await plugin.server(makeFakeInput())
     mkdirSync(dirname(getLogFilePath()), { recursive: true })

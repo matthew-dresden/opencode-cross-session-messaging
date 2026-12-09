@@ -3,47 +3,47 @@
  * plugin's own code are routed through the redaction choke point. The sites
  * are discovered from the code itself rather than from a hand-written list.
  *
- * The test scans the shipped source files (every non-test .ts/.tsx file
- * under src/, plus tui.tsx; test/ is not scanned). Rules 1, 2b and 5 parse
- * the file with the TypeScript compiler API; rules 2, 3, 4 and 6 match
- * regular expressions over a comment- and string-blind text "skeleton" of
- * it. It checks programmatically:
+ * The test scans the shipped source files (the non-test .ts/.tsx files under
+ * src/, plus tui.tsx; test/ is not scanned). Rules 1, 2b and 5 parse the file
+ * with the TypeScript compiler API; rules 2, 3, 4 and 6 match regular
+ * expressions over a comment- and string-blind text "skeleton" of it. It
+ * checks programmatically:
  *
  *   1. log sinks   - console.*, process.stdout/stderr.write and
- *                    appendFile/appendFileSync calls: each argument that
- *                    carries the written value must itself be a scrub()
- *                    call (a scrub elsewhere in the arguments does not
- *                    count). A createWriteStream call is always flagged.
+ *                    appendFile/appendFileSync calls: the arguments that
+ *                    carry the written value must be scrub() calls
+ *                    themselves (a scrub elsewhere in the arguments does not
+ *                    count). A createWriteStream call is flagged.
  *   2. error-to-string formatting - a `.message` / `.stack` / `.cause`
  *                    read, `String(x)` or `${x}` of a variable named err,
- *                    error, e, cause, ex (or reason, for String only), and
+ *                    error, e, cause, ex (and reason, in String(x)), and
  *                    JSON.stringify of such a name: it must sit inside a
  *                    call to a choke function.
- *   2b. caught values - any catch binding (whatever its name) formatted
- *                    with String(x), a template or `+` must sit inside a
- *                    call to a choke function.
+ *   2b. caught values - a catch binding (under its own name) formatted with
+ *                    String(x), a template or `+` must sit inside a call to
+ *                    a choke function.
  *   3. error construction and throw sites - `new XError(` and `extends
- *                    ...Error` for names ending in Error, and `throw`: only
- *                    ScrubbedError or a class found in the shipped sources
- *                    that extends it may be constructed or extended, and a
- *                    throw is either of that family, scrubError(...), or the
- *                    rethrow of a caught binding.
- *   4. network boundary - a bare `fetch(` call under src/ is allowed only
- *                    in the guarded wrapper; tui.tsx may call it only when
- *                    its arguments mention neither auth, token nor bearer.
- *   5. tool return sites - each `execute` in a shipped file: each return
- *                    statement (nested functions excluded) returns a
- *                    scrubbing call, branch by branch. A same-file helper
- *                    counts only if each of its own returns is itself such
- *                    a call.
- *   6. ad-hoc masking - no `.slice` / `.substring` / `.substr` call on a name
+ *                    ...Error` for names ending in Error, and `throw`:
+ *                    ScrubbedError and the classes found in the shipped
+ *                    sources that extend it may be constructed or extended,
+ *                    and a throw is a member of that family, scrubError(...),
+ *                    or the rethrow of a caught binding.
+ *   4. network boundary - a bare `fetch(` call under src/ is flagged outside
+ *                    the guarded wrapper; tui.tsx may call it when its
+ *                    arguments mention neither auth, token nor bearer.
+ *   5. tool return sites - an `execute` in a shipped file: its return
+ *                    statements (nested functions excluded) return scrubbing
+ *                    calls, branch by branch. A same-file helper counts when
+ *                    its own returns are such calls.
+ *   6. ad-hoc masking - a `.slice` / `.substring` / `.substr` call on a name
  *                    containing token, secret, apikey or credential outside
- *                    src/redact.ts.
+ *                    src/redact.ts is flagged.
  *
  * The detectors are pure functions over a file map, and the suite seeds a
- * violation for each rule to show that the detector flags it (a property
- * test that cannot fail proves nothing). The test does not cover emit paths
- * other than these (for example the relay server's HTTP data responses).
+ * violation per rule to show that the detector flags it (a property
+ * test without a failing case proves little). The test does not cover emit
+ * paths other than these (for example the relay server's HTTP data
+ * responses).
  */
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
@@ -90,7 +90,7 @@ function shippedSources(): Map<string, string> {
 export function skeletonOf(source: string): string {
   let out = ""
   let i = 0
-  const exprBraces: number[] = [] // brace depth inside each open template expression
+  const exprBraces: number[] = [] // brace depth inside an open template expression
   type Mode = "code" | "single" | "double" | "template"
   let mode: Mode = "code"
   const blank = (ch: string): string => (ch === "\n" ? "\n" : " ")
@@ -109,7 +109,7 @@ export function skeletonOf(source: string): string {
         continue
       }
       if (ch === "\\") {
-        out += "  " // regex escape: skip the pair so \/ never starts a comment
+        out += "  " // regex escape: skip the pair so \/ does not start a comment
         i += 2
         continue
       }
@@ -136,7 +136,7 @@ export function skeletonOf(source: string): string {
       i += 2
       continue
     }
-    // A single- or double-quoted string cannot span lines: a bare newline ends it
+    // A single- or double-quoted string does not span lines: a bare newline ends it
     // (an apostrophe in JSX text must not swallow the rest of the file).
     if ((mode === "single" || mode === "double") && ch === "\n") mode = "code"
     else if (mode === "single" && ch === "'") mode = "code"
@@ -173,7 +173,7 @@ function closerOf(skeleton: string, open: number): number {
   throw new Error(`no closer for ${open}`)
 }
 
-/** Callee identifiers of every call enclosing `index`, innermost first. */
+/** Callee identifiers of the calls enclosing `index`, innermost first. */
 function enclosingCallees(skeleton: string, index: number): string[] {
   const callees: string[] = []
   const stack: number[] = []
@@ -189,7 +189,7 @@ function enclosingCallees(skeleton: string, index: number): string[] {
   return callees
 }
 
-/** Catch bindings of every `catch (x) {` block enclosing `index`. */
+/** Catch bindings of the `catch (x) {` blocks enclosing `index`. */
 function enclosingCatchBindings(skeleton: string, index: number): string[] {
   const bindings: string[] = []
   const stack: number[] = []
@@ -225,10 +225,11 @@ function visit(node: ts.Node, fn: (node: ts.Node) => void): void {
 type IsScrubber = (name: string) => boolean
 
 /**
- * True when the expression IS a call to a scrubber, in every branch of a
- * conditional, or an object literal whose every property is a plain literal or
- * such a call (`{ content: scrub(x) }`). Anything else - an identifier, a
- * spread, a property holding raw data - is not scrubbed.
+ * True when the expression is a call to a scrubber, a conditional whose
+ * branches are both such expressions, or an object literal whose properties
+ * are plain literals or such calls (`{ content: scrub(x) }`). Other
+ * expressions - an identifier, a spread, a property holding raw data - are
+ * not scrubbed.
  */
 function isScrubbedExpression(expr: ts.Expression, isScrubber: IsScrubber): boolean {
   if (ts.isParenthesizedExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
@@ -256,7 +257,7 @@ interface SinkCall {
   dataArgs: number[] | null
 }
 
-/** Every log-like sink call in the file, with the arguments that carry what is written. */
+/** The log-like sink calls in the file, with the arguments that carry what is written. */
 function sinkCalls(sourceFile: ts.SourceFile): SinkCall[] {
   const found: SinkCall[] = []
   visit(sourceFile, (node) => {
@@ -270,7 +271,7 @@ function sinkCalls(sourceFile: ts.SourceFile): SinkCall[] {
   return found
 }
 
-/** Every `execute` function of a tool definition (method or function-valued property). */
+/** The `execute` functions of tool definitions (method or function-valued property). */
 function executeFunctions(sourceFile: ts.SourceFile): ts.FunctionLikeDeclaration[] {
   const found: ts.FunctionLikeDeclaration[] = []
   visit(sourceFile, (node) => {
@@ -282,7 +283,7 @@ function executeFunctions(sourceFile: ts.SourceFile): ts.FunctionLikeDeclaration
   return found
 }
 
-/** The expressions a function returns: each return statement's own expression (null for a bare return), or an arrow's concise body. Nested functions are not entered. */
+/** The expressions a function returns: the return statements' own expressions (null for a bare return), or an arrow's concise body. Nested functions are not entered. */
 function returnedExpressions(fn: ts.FunctionLikeDeclaration): Array<{ expr: ts.Expression | null; node: ts.Node }> {
   const out: Array<{ expr: ts.Expression | null; node: ts.Node }> = []
   if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return [{ expr: fn.body, node: fn.body }]
@@ -358,10 +359,10 @@ function scrubbedErrorFamily(skeletons: Map<string, string>): Set<string> {
 
 /**
  * A predicate for "this callee returns scrubbed text": a choke callee, or a
- * same-file function declaration that has at least one return and whose EVERY
- * own return is itself a scrubbed expression (recursively; a cycle of helpers
- * is never trusted). A helper that merely contains a scrub call somewhere
- * earns no trust.
+ * same-file function declaration that has at least one return and whose own
+ * returns are scrubbed expressions (recursively; a cycle of helpers is not
+ * trusted). A helper that merely contains a scrub call somewhere earns no
+ * trust.
  */
 function scrubbingHelperPredicate(sourceFile: ts.SourceFile): IsScrubber {
   const declarations = new Map<string, ts.FunctionDeclaration>()
@@ -388,7 +389,7 @@ function scrubbingHelperPredicate(sourceFile: ts.SourceFile): IsScrubber {
   return (name) => trusted(name, new Set())
 }
 
-/** Catch-clause bindings formatted into text (String(x), `${x}`, "..." + x) outside any choke call. */
+/** Catch-clause bindings formatted into text (String(x), `${x}`, "..." + x) outside a choke call. */
 function caughtValueFormatting(sourceFile: ts.SourceFile): ts.Node[] {
   const offenders: ts.Node[] = []
   visit(sourceFile, (clause) => {
@@ -427,7 +428,7 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     // 0. Logger call sites are discovered (their routing is proven by rules 1 and 2).
     discovery.loggerCallSites += [...skeleton.matchAll(LOGGER_CALL)].length
 
-    // 1. Log sinks: each value written must itself be a choke call (scrub, errText, ...).
+    // 1. Log sinks: the value written must itself be a choke call (scrub, errText, ...).
     const parsed = parse(file, source)
     const isChokeCallee: IsScrubber = (name) => CHOKE_CALLEES.includes(name)
     for (const sink of sinkCalls(parsed)) {
@@ -447,7 +448,7 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
       }
     }
 
-    // 2b. A caught value, whatever its binding is called, is not formatted into text outside a choke call.
+    // 2b. A caught value is not formatted into text outside a choke call, under its own binding name.
     if (!isChoke) {
       for (const node of caughtValueFormatting(parsed)) flag("caught-value-formatting-outside-choke", node.getStart(parsed))
     }
@@ -486,7 +487,7 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     }
     if (file === FETCH_WRAPPER_FILE && !/\bscrubError\(/.test(skeleton)) flag("fetch-wrapper-does-not-scrub", 0, "the wrapper has no scrubError call")
 
-    // 5. Every execute of every tool definition (any shipped file): every return is a scrubbing call, branch by branch.
+    // 5. The execute functions of the tool definitions (in the shipped files): their returns are scrubbing calls, branch by branch.
     {
       const isScrubber = scrubbingHelperPredicate(parsed)
       const executes = executeFunctions(parsed)
@@ -514,11 +515,11 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
 // The property over the real sources.
 // ---------------------------------------------------------------------------
 
-describe("every log, error and tool-output site is routed through the redaction choke point", () => {
+describe("the log, error, fetch and tool-return sites found by the call-site rules go through the redaction choke point", () => {
   const files = shippedSources()
   const { findings, discovery } = analyse(files)
 
-  test("the scanner reads every shipped file to the end without losing its place", () => {
+  test("the skeleton scanner finishes the shipped files without throwing and keeps their length", () => {
     expect(files.size).toBeGreaterThan(10)
     for (const [file, source] of files) {
       expect(() => skeletonOf(source), file).not.toThrow()
@@ -526,7 +527,7 @@ describe("every log, error and tool-output site is routed through the redaction 
     }
   })
 
-  test("the choke file exports every callee the rules trust", () => {
+  test("the choke file exports the callees the rules trust, and maskSecret", () => {
     const source = files.get(CHOKE_FILE)!
     for (const callee of CHOKE_CALLEES) {
       expect(source, callee).toMatch(new RegExp(`export\\s+(?:function|class|const)\\s+${callee}\\b`))
@@ -534,29 +535,29 @@ describe("every log, error and tool-output site is routed through the redaction 
     expect(source).toMatch(/export\s+function\s+maskSecret\b/)
   })
 
-  test("discovery is not silent: every class of site is found in the code", () => {
+  test("discovery is not silent: the scan counts at least one site of the kinds it reports (log sinks, formatting, constructions, throws, fetches, tool executes and returns, logger calls)", () => {
     for (const [name, count] of Object.entries(discovery)) {
       expect(count, `discovery found no ${name}; the scan lost its way`).toBeGreaterThan(0)
     }
   })
 
-  test("no discovered site bypasses the choke point", () => {
+  test("the rules report no finding on the shipped sources", () => {
     expect(findings).toEqual([])
   })
 
-  test("maskSecret has exactly one caller in the shipped sources: the relay transport's init log line", () => {
+  test("the shipped sources call maskSecret from src/transport/relay.ts (the init log line) and from no other file", () => {
     const callers = [...files].filter(([file, source]) => file !== CHOKE_FILE && /\bmaskSecret\(/.test(skeletonOf(source))).map(([file]) => file)
     expect(callers).toEqual(["src/transport/relay.ts"])
   })
 
-  test("every tool definition has a discovered execute site (V1 tool() maps and V2 definitions)", () => {
+  test("the tool definitions in src/tools and src/v2Tools.ts produce no tool-definition-without-discovered-execute finding", () => {
     const toolFiles = [...files.keys()].filter((f) => /^src\/tools\/[^/]+\.ts$/.test(f) || f === "src/v2Tools.ts")
     expect(toolFiles.length).toBeGreaterThan(1)
     expect(analyse(new Map(toolFiles.map((f) => [f, files.get(f)!]))).findings.filter((f) => f.rule === "tool-definition-without-discovered-execute")).toEqual([])
   })
 })
 
-describe("each detector fails on a seeded violation", () => {
+describe("the detectors flag the seeded violations", () => {
   const family = `export class ScrubbedError extends Error {}\nexport function scrub(t: string): string { return t }\nexport function errText(e: unknown): string { return scrub(String(e)) }\n`
   const seed = (extra: string, file = "src/seeded.ts"): Finding[] =>
     analyse(new Map([[CHOKE_FILE, family], [file, extra]])).findings
@@ -611,7 +612,7 @@ describe("each detector fails on a seeded violation", () => {
     expect(seed(`export function make() { return tool({ execute: async (args) => scrubOutcome(raw) }) }`, "src/tools/x.ts")).toEqual([])
   })
 
-  test("EVERY return is judged on its own expression: an early raw return is not masked by a later scrubbed one", () => {
+  test("a return is judged on its own expression: an early raw return is flagged even when a later return is scrubbed", () => {
     const tool = (body: string): string => `export function make() { return tool({ async execute(args) {\n${body}\n} }) }`
     const rules = (body: string): string[] => seed(tool(body), "src/tools/x.ts").map((f) => f.rule)
     // The repo is semicolon-free: the early raw return is followed by a scrubbed one.
@@ -623,9 +624,9 @@ describe("each detector fails on a seeded violation", () => {
     expect(rules(`const outcome = await core()\nreturn "reply" in outcome ? outcome.reply : scrubOutcome(outcome)`)).toContain("tool-return-not-scrubbed")
     expect(rules(`if (x) { return }\nreturn scrubOutcome(core())`)).toContain("tool-return-not-scrubbed")
     expect(rules(`return raw; return scrubOutcome(core());`)).toContain("tool-return-not-scrubbed")
-    // Exactly the raw return is reported, once.
+    // The raw return is reported, once (the length assertion below).
     expect(seed(tool(`if (x) { return raw }\nreturn scrubOutcome(core())`), "src/tools/x.ts").filter((f) => f.rule === "tool-return-not-scrubbed")).toHaveLength(1)
-    // Every return scrubbed (conditional branches included, nested functions ignored) passes.
+    // With the returns scrubbed (conditional branches included, nested functions ignored) there is no finding.
     expect(rules(`if (x) { return scrubOutcome(a()) }\nreturn scrubOutcome(core())`)).toEqual([])
     expect(rules(`const outcome = await core()\nreturn "reply" in outcome ? scrub(outcome.reply) : scrubOutcome(outcome)`)).toEqual([])
     expect(rules(`const f = () => { return raw }\nreturn scrubOutcome(f())`)).toEqual([])
@@ -643,7 +644,7 @@ describe("each detector fails on a seeded violation", () => {
     expect(seed(`console.log(scrub(a), scrub(b))`)).toEqual([])
   })
 
-  test("a same-file helper is trusted only if EVERY one of its own returns is a direct choke call (no scrub-call-anywhere heuristic)", () => {
+  test("a same-file helper is trusted when its returns are direct choke calls, and is not trusted when it holds a raw return or merely contains a scrub call elsewhere", () => {
     const tool = (helpers: string, body: string): string =>
       `${helpers}\nexport function make() { return tool({ async execute(args) { ${body} } }) }`
     const rules = (helpers: string, body: string, file = "src/tools/x.ts"): string[] => seed(tool(helpers, body), file).map((f) => f.rule)
@@ -657,21 +658,21 @@ describe("each detector fails on a seeded violation", () => {
     expect(rules(`function h() { return { ...raw } }`, `return h()`)).toContain("tool-return-not-scrubbed")
     expect(rules(`function h() { return }`, `return h()`)).toContain("tool-return-not-scrubbed")
     expect(rules(`function h() { const x = 1 }`, `return h()`)).toContain("tool-return-not-scrubbed")
-    // A cycle of helpers is never trusted (and the walk terminates).
+    // A cycle of helpers is not trusted (and the walk terminates).
     expect(rules(`function a() { return b() }\nfunction b() { return a() }`, `return a()`)).toContain("tool-return-not-scrubbed")
     expect(rules(`function a() { return a() }`, `return a()`)).toContain("tool-return-not-scrubbed")
-    // Helpers whose every return is a choke call (directly, through an object of scrubbed fields, or through another trusted helper) pass.
+    // Helpers whose returns are choke calls (directly, through an object of scrubbed fields, or through another trusted helper) pass.
     expect(rules(`function h(o) { return { content: scrub(o) } }`, `return h(core())`)).toEqual([])
     expect(rules(`function h(o) { return { title: "t", output: scrub(o) } }`, `return h(core())`)).toEqual([])
     expect(rules(`function inner(o) { return scrubOutcome(o) }\nfunction outer(o) { return inner(o) }`, `return outer(core())`)).toEqual([])
     expect(rules(`function h(o) { if (o) { return scrub(o) }\n return scrubOutcome(o) }`, `return h(core())`)).toEqual([])
-    // The rule runs on every shipped file, not only the tool files.
+    // The rule runs on the shipped files (src/anywhere.ts and tui.tsx below), and not just in the tool files.
     expect(rules(``, `return raw`, "src/anywhere.ts")).toContain("tool-return-not-scrubbed")
     expect(rules(``, `return scrubOutcome(raw)`, "src/anywhere.ts")).toEqual([])
     expect(rules(``, `return raw`, "tui.tsx")).toContain("tool-return-not-scrubbed")
   })
 
-  test("a caught value formatted into text outside a choke call is flagged, whatever the binding is called", () => {
+  test("a caught value formatted into text outside a choke call is flagged under the binding names boom, oops and e2", () => {
     const rules = (code: string): string[] => seed(code).map((f) => f.rule)
     for (const bad of [
       `try { a() } catch (boom) { const t = String(boom) }`,
@@ -700,7 +701,7 @@ describe("each detector fails on a seeded violation", () => {
     expect(seed(`const hint = maskSecret(token)`)).toEqual([])
   })
 
-  test("the skeleton ignores comments and string contents, so prose cannot trip or hide a rule", () => {
+  test("the skeleton blanks comments and string contents: the seeded prose produces no finding", () => {
     expect(seed(`// err.message throw new Error("x")\nconst s = "String(err) err.stack"\nconst t = \`plain \${scrub(x)}\``)).toEqual([])
   })
 })

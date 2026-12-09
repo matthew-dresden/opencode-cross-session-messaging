@@ -90,7 +90,7 @@ export class RelayServer {
     // MIN_SECRET_CHARS to MIN_RECOMMENDED_TOKEN_CHARS - 1 characters is
     // accepted with this warning; a shorter one was already refused by
     // resolveRelayToken (reason `too-short`). Generated tokens are 256-bit and
-    // never qualify. The warning text does not include the token.
+    // do not qualify. The warning text does not include the token.
     if (isWeakRelayToken(this.token)) {
       this.writeLog({
         level: "warn",

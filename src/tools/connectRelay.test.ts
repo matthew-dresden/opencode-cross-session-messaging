@@ -129,7 +129,7 @@ describe("connectRelay allowlist gate", () => {
   })
 })
 
-describe("connectRelay validates an explicit token exactly as given", () => {
+describe("connectRelay validates an explicit token as given, without trimming", () => {
   test("an explicit empty token is refused as too-short (it is not treated as omitted)", async () => {
     await setAllowedRelayHosts(["relay.example.test:7351"])
     const { deps, switched } = stubDeps()
@@ -141,7 +141,7 @@ describe("connectRelay validates an explicit token exactly as given", () => {
     expect(getRelayToken()).toBeNull()
   })
 
-  test("surrounding whitespace is refused, never trimmed", async () => {
+  test("surrounding whitespace is refused rather than trimmed", async () => {
     await setAllowedRelayHosts(["relay.example.test:7351"])
     for (const [token, reason] of [
       [" valid-token-0123456789", "whitespace"],
@@ -156,7 +156,7 @@ describe("connectRelay validates an explicit token exactly as given", () => {
     expect(getRelayToken()).toBeNull()
   })
 
-  test("a stored empty token is unset: connect without a token argument reuses nothing and still connects", async () => {
+  test("a stored empty token is unset: connecting without a token argument connects with no token", async () => {
     await setAllowedRelayHosts(["relay.example.test:7351"])
     mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
     writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: "", allowedRelayHosts: ["relay.example.test:7351"] }))
@@ -166,7 +166,7 @@ describe("connectRelay validates an explicit token exactly as given", () => {
     expect(getRelayToken()).toBeNull()
   })
 
-  test("a stored whitespace-only token is refused as a typed whitespace refusal naming the config file", async () => {
+  test("a stored token made of spaces is refused with a whitespace refusal naming the config file", async () => {
     await setAllowedRelayHosts(["relay.example.test:7351"])
     mkdirSync(dirname(getRelayConfigPath()), { recursive: true })
     writeFileSync(getRelayConfigPath(), JSON.stringify({ current: null, history: [], token: "   ", allowedRelayHosts: ["relay.example.test:7351"] }))

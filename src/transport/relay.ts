@@ -47,7 +47,7 @@ export class RelayTransport implements ITransport {
     private readonly token?: string,
   ) {
     // Registers the token with the scrubber and refuses a malformed one
-    // (InvalidRelayTokenError) before any request is built.
+    // (InvalidRelayTokenError) before a request is built.
     if (token !== undefined) adoptRelayToken(token, "RelayTransport token")
     try {
       const parsed = new URL(relayUrl)

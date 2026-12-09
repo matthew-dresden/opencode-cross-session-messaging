@@ -56,7 +56,7 @@ describe("relayTokenShapeReason", () => {
     expect(relayTokenShapeReason("Zq-._~+/=0123456789")).toBeNull()
   })
 
-  test("classifies every malformed shape, in precedence order", () => {
+  test("classifies too-long, control-character, whitespace, non-ascii and too-short shapes in that precedence", () => {
     expect(relayTokenShapeReason("a".repeat(MAX_RELAY_TOKEN_CHARS + 1))).toBe("too-long")
     expect(relayTokenShapeReason(`${"a\n".repeat(MAX_RELAY_TOKEN_CHARS)}`)).toBe("too-long")
     expect(relayTokenShapeReason("abcd\nefghijkl")).toBe("control-character")
@@ -68,7 +68,7 @@ describe("relayTokenShapeReason", () => {
 
 describe("adoptRelayToken", () => {
   for (const variant of MALFORMED_VARIANTS) {
-    test(`refuses ${variant.name} whole with a typed error naming the source and reason, never the secret`, () => {
+    test(`refuses ${variant.name} with a typed error naming the source and reason, with no fragment of the secret in its artifacts`, () => {
       const secret = variant.make(1)
       const err = refusalOf(() => adoptRelayToken(secret, "unit-test source"))
       expect(err.source).toBe("unit-test source")
@@ -85,7 +85,7 @@ describe("adoptRelayToken", () => {
   })
 })
 
-describe("every token load path refuses a malformed token and names its source", () => {
+describe("the token load paths exercised below (env, --token, token file, config file) refuse a malformed token and name its source", () => {
   for (const variant of MALFORMED_VARIANTS) {
     if (variant.envSafe) {
       for (const env of ["CROSS_SESSION_RELAY_TOKEN", "RELAY_TOKEN"] as const) {
@@ -150,7 +150,7 @@ describe("every token load path refuses a malformed token and names its source",
  * same table): surrounding whitespace is trimmed from the env vars, `--token`
  * and the token file, and a source that is empty after trimming counts as
  * unset; the `connect_relay` argument, the config-file token and the
- * `writeRelayUrl` argument are validated exactly as given.
+ * `writeRelayUrl` argument are validated as given.
  */
 describe("per-source trimming", () => {
   const padded = (token: string): string => `  ${token}\n\t `
@@ -162,7 +162,7 @@ describe("per-source trimming", () => {
 
   describe("trimmed sources", () => {
     for (const env of ["CROSS_SESSION_RELAY_TOKEN", "RELAY_TOKEN"] as const) {
-      test(`getRelayToken trims ${env} and treats an empty or whitespace-only value as unset`, () => {
+      test(`getRelayToken trims ${env} and treats an empty value, or one made of whitespace, as unset`, () => {
         const token = makeSecret(120)
         process.env[env] = padded(token)
         expect(getRelayToken()).toBe(token)
@@ -209,7 +209,7 @@ describe("per-source trimming", () => {
   })
 
   describe("untrimmed sources", () => {
-    test("the config-file token is validated as stored: a trailing newline or leading space is refused, never trimmed", () => {
+    test("the config-file token is validated as stored: a trailing newline or leading space is refused rather than trimmed", () => {
       const token = makeSecret(126)
       writeConfigToken(`${token}\n`)
       expect(refusalOf(() => getRelayToken()).reason).toBe("control-character")
@@ -217,14 +217,14 @@ describe("per-source trimming", () => {
       expect(refusalOf(() => getRelayToken()).reason).toBe("whitespace")
     })
 
-    test("an empty config-file token is unset; a whitespace-only one is refused", () => {
+    test("an empty config-file token is unset; one made of spaces is refused", () => {
       writeConfigToken("")
       expect(getRelayToken()).toBeNull()
       writeConfigToken("   ")
       expect(refusalOf(() => getRelayToken()).reason).toBe("whitespace")
     })
 
-    test("adoptRelayToken (the persistence and argument path) never trims", () => {
+    test("adoptRelayToken (the persistence and argument path) does not trim: a leading space, a trailing newline and an empty string are refused", () => {
       const token = makeSecret(127)
       expect(refusalOf(() => adoptRelayToken(` ${token}`, "arg")).reason).toBe("whitespace")
       expect(refusalOf(() => adoptRelayToken(`${token}\n`, "arg")).reason).toBe("control-character")
@@ -234,12 +234,12 @@ describe("per-source trimming", () => {
 })
 
 describe("tokenSourceDescription names the source resolveRelayToken would use, trimming the same way", () => {
-  test("a --token that is only whitespace is not the source; a padded one is", () => {
+  test("a --token made of whitespace is not the source; a padded one is", () => {
     expect(tokenSourceDescription({ token: "  tok-padded  ", env: {} })).toBe("--token option")
     expect(tokenSourceDescription({ token: " \n ", env: { RELAY_TOKEN: "  env-tok \n" } })).toBe("RELAY_TOKEN env")
   })
 
-  test("a whitespace-only RELAY_TOKEN falls through to the token file", () => {
+  test("a RELAY_TOKEN made of whitespace falls through to the token file", () => {
     expect(tokenSourceDescription({ env: { RELAY_TOKEN: " \t\n" } })).toBe(`token file ${relayTokenPath()}`)
     expect(tokenSourceDescription({ env: {} })).toBe(`token file ${relayTokenPath()}`)
   })
@@ -276,7 +276,7 @@ describe("tokenRefusalDetail words the poller's log line by the actual refusal r
     expect(detail).not.toContain("malformed")
   })
 
-  test("every shape reason says malformed and names the reason class", () => {
+  test("the shape reasons too-long, control-character, whitespace, non-ascii and too-short say malformed and name the reason class", () => {
     for (const reason of ["too-long", "control-character", "whitespace", "non-ascii", "too-short"] as const) {
       const detail = tokenRefusalDetail(new InvalidRelayTokenError("RELAY_TOKEN env", reason))
       expect(detail).toContain("malformed")
@@ -284,7 +284,7 @@ describe("tokenRefusalDetail words the poller's log line by the actual refusal r
     }
   })
 
-  test("any other failure is not called a malformed token", () => {
+  test("an Error that is not a token refusal is not described as malformed and its message is not echoed", () => {
     const detail = tokenRefusalDetail(new Error("disk on fire"))
     expect(detail).not.toContain("malformed")
     expect(detail).not.toContain("disk on fire")

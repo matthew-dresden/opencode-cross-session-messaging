@@ -9,7 +9,7 @@
  *   bun test src/redact.node.test.ts
  *   node --test src/redact.node.test.ts        (run on Node 22.23.2, which strips types by default)
  * Under Node it proves the scrubbing against the host's real error text;
- * under Bun it asserts the same properties over whatever the host throws.
+ * under Bun it asserts the same properties over the error the host throws.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -36,7 +36,7 @@ for (const variant of MALFORMED_VARIANTS.filter((v) => v.reason !== "too-long"))
     registerSecret(secret)
     const raw = hostHeaderError(secret)
     if (raw === null) {
-      // The host would let this value through; the plugin is stricter and refuses it whole.
+      // The host would let this value through; the plugin is stricter and refuses it.
       assert.throws(() => adoptRelayToken(secret, "node test"), { name: "InvalidRelayTokenError" })
       return
     }

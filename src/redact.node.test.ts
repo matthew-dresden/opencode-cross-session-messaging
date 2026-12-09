@@ -8,8 +8,9 @@
  * TypeScript, so it runs unchanged under both runners:
  *   bun test src/redact.node.test.ts
  *   node --test src/redact.node.test.ts        (run on Node 22.23.2, which strips types by default)
- * Under Node it proves the scrubbing against the host's real error text;
- * under Bun it asserts the same properties over the error the host throws.
+ * Under Node it asserts that the scrubbed copy of the host's real error text
+ * carries no fragment of the secret (and that the host error echoes the value);
+ * under Bun it asserts the first of those over the error the host throws.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -69,7 +70,7 @@ test("relayFetch rejects a real fetch() header failure with a scrubbed error", a
   for (const [label, text] of errorArtifacts(thrown)) assertNoSecret(`relayFetch ${label}`, secret, text)
 })
 
-test("adoptRelayToken refuses the same malformed values the host would reject", () => {
+test("adoptRelayToken refuses the malformed variants of the shared fixtures, including shapes the host accepts", () => {
   for (const variant of MALFORMED_VARIANTS) {
     const secret = variant.make(93)
     assert.throws(() => adoptRelayToken(secret, "node test"), (err: Error) => {

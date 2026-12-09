@@ -56,7 +56,7 @@ describe("relayTokenShapeReason", () => {
     expect(relayTokenShapeReason("Zq-._~+/=0123456789")).toBeNull()
   })
 
-  test("classifies too-long, control-character, whitespace, non-ascii and too-short shapes in that precedence", () => {
+  test("classifies the five single malformed shapes (too-long, control-character, whitespace, non-ascii, too-short) and reports too-long before control-character", () => {
     expect(relayTokenShapeReason("a".repeat(MAX_RELAY_TOKEN_CHARS + 1))).toBe("too-long")
     expect(relayTokenShapeReason(`${"a\n".repeat(MAX_RELAY_TOKEN_CHARS)}`)).toBe("too-long")
     expect(relayTokenShapeReason("abcd\nefghijkl")).toBe("control-character")

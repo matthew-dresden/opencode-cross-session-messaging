@@ -100,7 +100,9 @@ registry, request/response, relay-config, and token files are owner-only
   `CROSS_SESSION_RELAY_TOKEN`, `RELAY_TOKEN`, then the config-file token; on
   the server `--token`, `RELAY_TOKEN`, then the token file) is registered
   with the scrubber before it is validated, so a refused value of 8 or more
-  characters is scrubbed too. A value under `MIN_SECRET_CHARS` (8) is not
+  characters is scrubbed too, unless the registry refuses it (`registry-full`:
+  the value is not registered, and `src/redact.test.ts` "a full registry
+  refuses ..." asserts the refused secret is not scrubbed). A value under `MIN_SECRET_CHARS` (8) is not
   registered, because forms shorter than that are skipped; the refusal
   message does not carry it. One exit comes earlier: `connect_relay` refuses
   a relay URL that the host allowlist rejects before it reads a token, so a
@@ -133,9 +135,11 @@ registry, request/response, relay-config, and token files are owner-only
   client) and the `/api/*` POST replies (register and unregister results,
   session lists, lookups, ask results and the `{"ok": true}` acknowledgement
   of `/api/reply`), which contain what clients registered or sent plus
-  server-generated fields; the question and reply text relayed between
-  sessions; the files in the state directory other than the plugin and relay
-  server logs; and what the host or runtime prints itself.
+  server-generated fields; the question and reply text in transit through the
+  relay and into the target session (the reply the tool returns to the caller
+  is scrubbed of registered tokens); the files in the state directory other
+  than the plugin and relay server logs; and what the host or runtime prints
+  itself.
   `src/redactCallSites.test.ts` (it lives in the repository, not in the npm
   package) discovers the log sinks, error formatting, error constructions,
   throws, `fetch` calls and tool `execute` returns in the source and fails if
@@ -149,16 +153,16 @@ registry, request/response, relay-config, and token files are owner-only
   error whose message contains a malformed header value (Bun's does not;
   `src/redact.node.test.ts` runs under both). The scrubber covers registered
   tokens and Bearer tokens, not arbitrary secret-looking text. When
-  redacting a log line's fields throws, the line is written with
-  `[fields dropped: redaction failed]` instead of the raw object
-  (`src/secretLeak.test.ts`, "when redaction itself throws ... (fail
-  closed)"). Field redaction caps nesting depth at `MAX_REDACT_DEPTH` (16)
-  and cuts cycles; its work grows with the number of paths to a shared
-  sub-structure, which is walked once per path (one probe, 8 references per
-  level: 0.4, 0.7 and 2.1 ms at depths 3, 4 and 5), and the code applies no
-  width limit to an object or array,
-  and in the shipped sources its input is the field object a plugin call site
-  passes to the logger.
+  redacting a log line's fields throws, the code writes the line with
+  `[fields dropped: redaction failed]` instead of the raw object;
+  `src/secretLeak.test.ts` "when redaction itself throws ..." asserts that
+  the line is still written and carries no fragment of the secret, and no
+  test asserts the literal placeholder. Field redaction caps nesting depth at
+  `MAX_REDACT_DEPTH` (16) and cuts cycles; its work grows with the number of
+  paths to a shared sub-structure, which is walked once per path, and the
+  code applies no width limit to an object or array (read from
+  `src/redact.ts`; no test pins either). In the shipped sources its input is
+  the field object a plugin call site passes to the logger.
   - **Malformed tokens are refused** at load, and a token the scrubber
     registry refuses is refused the same way, with a typed
     `InvalidRelayTokenError` whose message names the source (for example
@@ -173,7 +177,10 @@ registry, request/response, relay-config, and token files are owner-only
     unchanged (no normalisation)").
     A token must be visible ASCII (`0x21`-`0x7E`), at least
     `MIN_SECRET_CHARS` (8) and at most `MAX_RELAY_TOKEN_CHARS` (512)
-    characters. Reason classes, in the order they are checked:
+    characters. Reason classes, in the order the code checks them
+    (`src/relay/token.ts`; `src/relay/tokenShape.test.ts` classifies the five
+    single shapes and pins that `too-long` comes before `control-character`,
+    and the rest of the order is read from the code):
     `registry-full` (not a shape problem: a well-formed token is refused this
     way when the scrubber registry is full; it is checked first, because the
     token is registered before its shape is checked; a value longer than
@@ -217,7 +224,7 @@ registry, request/response, relay-config, and token files are owner-only
     | `RELAY_TOKEN` env (server and client) | trimmed | after trimming, unset: the next source is used |
     | `CROSS_SESSION_RELAY_TOKEN` env (client) | trimmed | after trimming, unset: the next source is used |
     | token file `cross-session-relay-token` (server) | trimmed | after trimming, unset: a token is generated |
-    | `connect_relay` token argument | not trimmed: refused (`whitespace` or `control-character`) | `""` is refused as `too-short` by the V1 tool; the V2 definition drops an empty string, so it counts as omitted |
+    | `connect_relay` token argument | not trimmed: refused (`whitespace` or `control-character`) | `""` is refused as `too-short` by the V1 tool; the V2 definition drops an empty string, so it counts as omitted (read from `src/v2Tools.ts`; no test pins the V2 half) |
     | `token` in `cross-session-relay.json` (client) | not trimmed: refused | `""` is unset; a value made of whitespace is refused (`whitespace` for spaces, `control-character` once it holds a tab or newline) |
     | `writeRelayUrl` token argument and the `RelayTransport` constructor | not trimmed: refused | `""` is refused as `too-short` |
   - **Registry limits, fail closed**: at most `MAX_REGISTRY_ENTRIES` (4096)
@@ -226,7 +233,9 @@ registry, request/response, relay-config, and token files are owner-only
     separated segments per secret. It is process-wide and does not evict (an
     evicted secret would become leakable again; `src/redact.test.ts`, "a full
     registry refuses with a typed error, leaves the refused secret
-    unregistered, and keeps scrubbing the secrets it already holds"): a
+    unregistered, and keeps scrubbing the secrets it already holds";
+    "accepts MAX_REGISTRY_ENTRIES entries, refuses the next ..."; "accepts
+    secrets up to a total of MAX_REGISTRY_CHARS characters ..."): a
     registration that would exceed a limit is refused as `registry-full` and
     the registry is left as it was; restart the host to clear it.
   - **Masking**: the masking function is `maskSecret` (the call-site test

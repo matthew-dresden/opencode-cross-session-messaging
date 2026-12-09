@@ -22,8 +22,9 @@ import { getStateDir } from "../xdg.ts"
  * The token that wins resolution goes through `adoptRelayToken`: it is
  * registered with the scrubber (src/redact.ts) BEFORE it is validated, so a
  * refused value of MIN_SECRET_CHARS or more characters is scrubbed from the
- * errors, logs and tool outputs that pass through the choke point (a shorter
- * value is not registered), and a malformed value is refused with a typed
+ * errors, logs and tool outputs that pass through the choke point, unless the
+ * registry itself refuses it (`registry-full`: the value is not registered). A
+ * shorter value is not registered. A malformed value is refused with a typed
  * `InvalidRelayTokenError` (names the source and a reason class, not the
  * value). A refused token is not dropped, defaulted or replaced by a later
  * source.
@@ -76,8 +77,11 @@ export class InvalidRelayTokenError extends ScrubbedError {
 }
 
 /**
- * Why a relay token shape is unacceptable, or null when it is fine. Reason
- * classes in precedence order: too-long (over MAX_RELAY_TOKEN_CHARS);
+ * Why a relay token shape is unacceptable, or null when it is fine. The code
+ * checks the reason classes in this order (src/relay/tokenShape.test.ts
+ * classifies the five single shapes and pins that too-long comes before
+ * control-character; the rest of the order is read from the code):
+ * too-long (over MAX_RELAY_TOKEN_CHARS);
  * control-character (a character below 0x20, or 0x7f: NUL, CR, LF, TAB, DEL);
  * whitespace (a space); non-ascii (above 0x7e); too-short (below
  * MIN_SECRET_CHARS: the scrubber ignores a form that short, so such a token

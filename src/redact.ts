@@ -1,10 +1,14 @@
 /**
  * The scrubbing choke point for secret material (the relay token).
  *
- * The token that wins resolution (on the client and on the server) is registered here BEFORE it is
- * validated (src/relay/token.ts `adoptRelayToken`), so a refused value of
- * MIN_SECRET_CHARS or more characters is scrubbed too (a shorter value is
- * not registered: forms under MIN_SECRET_CHARS are skipped). A registered secret is then replaced by [REDACTED] in:
+ * The token that wins resolution (on the client and on the server) is
+ * registered here BEFORE it is validated (src/relay/token.ts
+ * `adoptRelayToken`), so a refused value of MIN_SECRET_CHARS or more
+ * characters is scrubbed too, unless the registry itself refuses it
+ * (`registry-full`: the value is not registered, and src/redact.test.ts "a
+ * full registry refuses ..." asserts the refused secret is not scrubbed). A
+ * shorter value is not registered: forms under MIN_SECRET_CHARS are skipped.
+ * A registered secret is then replaced by [REDACTED] in:
  *   - the plugin log        (src/logger.ts: redactValue on the fields, scrub on
  *                            the finished line)
  *   - plugin-built errors   (ScrubbedError scrubs message and cause chain at
@@ -19,9 +23,11 @@
  *     console output (src/relay/cli.ts), and error text in TUI toasts
  *     (tui.tsx).
  * NOT scrubbed: the relay server's HTTP data responses (/stats, /api/poll,
- * session lists, lookups, ask results), which carry the authenticated
- * clients' own fields plus server-assigned ids and timestamps; the question
- * and reply text relayed between sessions; the files in the state directory
+ * session lists, lookups, ask results, the /api/reply acknowledgement), which
+ * contain what clients registered or sent plus server-generated fields; the
+ * question and reply text in transit through the relay and into the target
+ * session (the reply the tool returns to the caller is scrubbed of
+ * registered tokens); the files in the state directory
  * other than the plugin and relay server logs; and what the host or
  * runtime prints. src/redactCallSites.test.ts discovers log sinks,
  * error formatting, error constructions, throws, fetch calls and tool
@@ -264,9 +270,14 @@ export class ScrubbedError extends Error {
 
 /**
  * A scrubbed copy of a caught value, for errors that originate in the host
- * (fetch, Headers): message, name, stack, string code and the cause chain are
- * scrubbed; other own properties are dropped. The chain is cut once its
- * depth exceeds MAX_REDACT_DEPTH.
+ * (fetch, Headers). The code builds a ScrubbedError from the message, passes
+ * the name, the stack and a string code through scrub(), and copies the cause
+ * chain the same way; other own properties are dropped. The chain is cut once
+ * its depth exceeds MAX_REDACT_DEPTH. Tests: src/redact.test.ts "copies a
+ * foreign error with scrubbed message, name, stack and cause chain" puts the
+ * secret in the message, an extra property and the cause messages and asserts
+ * its absence from the artifacts of the copy; no test puts a secret in the
+ * name or in the code.
  */
 export function scrubError(err: unknown): Error {
   return copyError(err, 0)
@@ -346,9 +357,9 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
  * A scrubbed copy of a log object (or another value) that is safe to
  * JSON.stringify. Depth is capped at MAX_REDACT_DEPTH and cycles are cut, but
  * the work grows with the number of paths to a shared sub-structure, which
- * is walked once per path (one probe, 8 references per level: 0.4, 0.7 and
- * 2.1 ms at depths 3, 4 and 5), and the code applies no width limit. In the shipped
- * sources it is called from the plugin logger (src/logger.ts). Strings and object keys are
+ * is walked once per path, and the code applies no width limit (read from
+ * walk(); no test pins either). In the shipped sources it is called from the
+ * plugin logger (src/logger.ts). Strings and object keys are
  * scrubbed, Errors become plain objects (cause chain and AggregateError
  * members included), binary values become a fixed placeholder. A value whose
  * structure is not enumerable (a hostile Proxy) throws, and the

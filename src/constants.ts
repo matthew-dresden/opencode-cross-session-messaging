@@ -111,9 +111,9 @@ export const MASK_VISIBLE_CHARS = 4
  * the depth beyond which scrubError and ScrubbedError replace an error cause
  * by a placeholder. In redactValue cycles are cut (a reference to an ancestor becomes a
  * placeholder). The work of redactValue grows with the number of paths to a
- * shared sub-structure, which is walked once per path (one probe, 8 references
- * per level: 0.4, 0.7 and 2.1 ms at depths 3, 4 and 5), and the code applies
- * no width limit to an object or array. In the shipped sources redactValue is called from the
+ * shared sub-structure, which is walked once per path, and the code applies
+ * no width limit to an object or array (read from walk() in src/redact.ts; no
+ * test pins either). In the shipped sources redactValue is called from the
  * plugin logger (src/logger.ts), which passes the field object a plugin call
  * site builds (read from the code, not pinned by a test).
  */

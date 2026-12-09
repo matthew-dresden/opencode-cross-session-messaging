@@ -71,8 +71,10 @@ function relayPolicyDecision(url: string): RelayUrlDecision {
  * operator allowlist, and the effective token. The poller re-evaluates the
  * policy whenever this digest changes (W1-U2c), so an operator can recover
  * from an init refusal by fixing the allowlist or rotating the token
- * without touching the URL. Hashed so the token value never lands in
- * state or logs.
+ * without touching the URL. Hashed so the token value is not stored in
+ * state or logs. It reads the effective token through getRelayToken(), which
+ * throws InvalidRelayTokenError for a refused token: the config poller catches
+ * that, and plugin init lets it propagate.
  */
 function relayPolicyDigest(): string {
   return createHash("sha256")

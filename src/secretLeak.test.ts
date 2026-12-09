@@ -584,7 +584,7 @@ describe("relay server: refusal at start, scrubbed error responses and log", () 
     expect(serverLog()).toContain("reply req-1234")
   })
 
-  test("the weak-token and listening log lines carry no fragment of the token", () => {
+  test("the server log for a 42-character token (a listening line; the weak-token line is pinned in src/relay/server.test.ts) carries no fragment of it", () => {
     const secret = makeSecret(73)
     server = new RelayServer({ port: 0, token: secret })
     server.start()

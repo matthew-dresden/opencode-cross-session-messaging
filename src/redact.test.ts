@@ -259,7 +259,7 @@ describe("the DEFAULT registry bounds, pinned to src/constants.ts", () => {
     expect(over.size).toBe(0)
   })
 
-  test("the typed refusal names the documented limits and no secret text", () => {
+  test("the typed refusal names the entry limit in its message and carries no secret text", () => {
     const registry = new SecretRegistry({ maxEntries: 1, maxChars: MAX_REGISTRY_CHARS })
     registry.register(makeSecret(20))
     const refused = makeSecret(21)
@@ -310,7 +310,7 @@ describe("redactValue", () => {
     assertNoSecret("redactValue plain", secret, out)
   })
 
-  test("turns an Error into a plain object carrying name, message, stack, code and a 3-deep cause chain, with the registered secret absent from the serialised result", () => {
+  test("turns an Error into a plain object whose depth-3 cause keeps its TypeError name, with the registered secret absent from the serialised result", () => {
     const secret = makeSecret(10, "\n")
     registerSecret(secret)
     const err = new Error(`top ${secret}`, {

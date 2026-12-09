@@ -15,10 +15,10 @@
  *                    themselves (a scrub elsewhere in the arguments does not
  *                    count). A createWriteStream call is flagged.
  *   2. error-to-string formatting - a `.message` / `.stack` / `.cause`
- *                    read, `String(x)` or `${x}` of a variable named err,
- *                    error, e, cause, ex (and reason, in String(x)), and
- *                    JSON.stringify of such a name: it must sit inside a
- *                    call to a choke function.
+ *                    read, `String(x)` of a variable named err, error, e,
+ *                    cause, reason or ex, `${x}` of err, error, e, cause or
+ *                    ex, and `JSON.stringify(` followed by err, error, e or
+ *                    cause: it must sit inside a call to a choke function.
  *   2b. caught values - a catch binding (under its own name) formatted with
  *                    String(x), a template or `+` must sit inside a call to
  *                    a choke function.
@@ -425,7 +425,7 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     }
     const isChoke = file === CHOKE_FILE
 
-    // 0. Logger call sites are discovered (their routing is proven by rules 1 and 2).
+    // 0. Logger call sites are counted for the discovery check. The fields passed at logger call sites are not inspected: routing is checked at the sink (rule 1: appendFileSync(scrub(line))) and for raw error formatting (rule 2).
     discovery.loggerCallSites += [...skeleton.matchAll(LOGGER_CALL)].length
 
     // 1. Log sinks: the value written must itself be a choke call (scrub, errText, ...).

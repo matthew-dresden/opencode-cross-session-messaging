@@ -15,9 +15,9 @@ import { getStateDir } from "../xdg.ts"
  *   4. generate a cryptographically random token and persist it 0600
  *
  * This module does not log the token: callers print only the file path or the
- * source descriptor (`tokenSourceDescription`). (The only part of a token the
- * plugin logs is the masked tail of `maskSecret`, in the transport-init log
- * line.)
+ * source descriptor (`tokenSourceDescription`). (The one deliberate log of
+ * token-derived text is the masked tail of `maskSecret`, in the
+ * transport-init log line.)
  *
  * The token that wins resolution goes through `adoptRelayToken`: it is
  * registered with the scrubber (src/redact.ts) BEFORE it is validated, so a

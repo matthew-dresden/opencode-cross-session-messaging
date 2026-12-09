@@ -1,41 +1,49 @@
 /**
- * Property test: the plugin's own code is routed through the redaction choke
- * point, discovered from the code itself rather than from a hand-written
- * list of call sites.
+ * Property test: the log, error, fetch and tool-return sites discovered in the
+ * plugin's own code are routed through the redaction choke point. The sites
+ * are discovered from the code itself rather than from a hand-written list.
  *
- * The test scans every shipped source file (src/** except tests, plus
- * tui.tsx), builds a comment- and string-blind "skeleton" of each, and
- * enumerates programmatically:
+ * The test scans the shipped source files (every non-test .ts/.tsx file
+ * under src/, plus tui.tsx; test/ is not scanned). Rules 1, 2b and 5 parse
+ * the file with the TypeScript compiler API; rules 2, 3, 4 and 6 match
+ * regular expressions over a comment- and string-blind text "skeleton" of
+ * it. It checks programmatically:
  *
- *   1. log sinks   - every console.*, process.stdout/stderr.write and
- *                    appendFileSync call: every value it writes must itself
- *                    be a scrub() call (a scrub elsewhere in the arguments
- *                    does not count).
- *   2. error-to-string formatting - every `.message` / `.stack` / `.cause`
- *                    read, `String(err)` and `${err}` interpolation, and any
- *                    catch binding (whatever its name) formatted with
- *                    String(x), a template or `+`: it must sit inside a call
- *                    to a choke function.
- *   3. error construction and throw sites - every `new XError(`, `extends
- *                    ...Error` and `throw`: only the scrubbed error family
- *                    may be constructed, and a throw is either of that
- *                    family, scrubError(...), or the rethrow of a caught
- *                    binding.
- *   4. network boundary - a fetch( under src/ is allowed only in the guarded
- *                    wrapper; tui.tsx may call it only when its arguments
- *                    mention neither auth, token nor bearer.
- *   5. tool return sites - every `execute` in any shipped file: EVERY return
- *                    statement (parsed with the TypeScript compiler API,
- *                    nested functions excluded) returns a scrubbing call,
- *                    branch by branch. A same-file helper counts only if
- *                    every one of its own returns is itself such a call.
+ *   1. log sinks   - console.*, process.stdout/stderr.write and
+ *                    appendFile/appendFileSync calls: each argument that
+ *                    carries the written value must itself be a scrub()
+ *                    call (a scrub elsewhere in the arguments does not
+ *                    count). A createWriteStream call is always flagged.
+ *   2. error-to-string formatting - a `.message` / `.stack` / `.cause`
+ *                    read, `String(x)` or `${x}` of a variable named err,
+ *                    error, e, cause, ex (or reason, for String only), and
+ *                    JSON.stringify of such a name: it must sit inside a
+ *                    call to a choke function.
+ *   2b. caught values - any catch binding (whatever its name) formatted
+ *                    with String(x), a template or `+` must sit inside a
+ *                    call to a choke function.
+ *   3. error construction and throw sites - `new XError(` and `extends
+ *                    ...Error` for names ending in Error, and `throw`: only
+ *                    ScrubbedError or a class found in the shipped sources
+ *                    that extends it may be constructed or extended, and a
+ *                    throw is either of that family, scrubError(...), or the
+ *                    rethrow of a caught binding.
+ *   4. network boundary - a bare `fetch(` call under src/ is allowed only
+ *                    in the guarded wrapper; tui.tsx may call it only when
+ *                    its arguments mention neither auth, token nor bearer.
+ *   5. tool return sites - each `execute` in a shipped file: each return
+ *                    statement (nested functions excluded) returns a
+ *                    scrubbing call, branch by branch. A same-file helper
+ *                    counts only if each of its own returns is itself such
+ *                    a call.
  *   6. ad-hoc masking - no `.slice` / `.substring` / `.substr` call on a name
  *                    containing token, secret, apikey or credential outside
  *                    src/redact.ts.
  *
- * The detectors are pure functions over a file map, so the suite also proves
- * each one FAILS on a seeded violation (a property test that cannot fail
- * proves nothing).
+ * The detectors are pure functions over a file map, and the suite seeds a
+ * violation for each rule to show that the detector flags it (a property
+ * test that cannot fail proves nothing). The test does not cover emit paths
+ * other than these (for example the relay server's HTTP data responses).
  */
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
@@ -50,7 +58,7 @@ const REPO_DIR = join(SRC_DIR, "..")
 const CHOKE_FILE = "src/redact.ts"
 /** Callees whose arguments are scrubbed. Discovered shape: exported from the choke file (checked below). */
 const CHOKE_CALLEES = ["scrub", "errText", "scrubError", "ScrubbedError", "scrubOutcome"]
-/** The scrubbed error family root (every other class whose name ends in Error must extend it). */
+/** The scrubbed error family root (rule 3 flags a class whose name ends in Error and does not descend from it). */
 const ERROR_ROOT = "ScrubbedError"
 /** The one network wrapper that applies scrubError to host errors. */
 const FETCH_WRAPPER_FILE = "src/transport/relayFetch.ts"
@@ -74,10 +82,10 @@ function shippedSources(): Map<string, string> {
 }
 
 /**
- * Blanks comments, string-literal contents and template text (keeping every
- * offset and newline), leaving code and `${...}` expressions. Throws when the
- * scan ends inside a string/template/comment, so the scanner cannot silently
- * lose its place.
+ * Blanks comments, string-literal contents and template text (keeping the
+ * offsets and newlines), leaving code and `${...}` expressions. Throws when the
+ * scan ends inside a string/template/comment, so a scan that loses its place
+ * fails the suite instead of continuing.
  */
 export function skeletonOf(source: string): string {
   let out = ""
@@ -419,7 +427,7 @@ export function analyse(files: Map<string, string>): { findings: Finding[]; disc
     // 0. Logger call sites are discovered (their routing is proven by rules 1 and 2).
     discovery.loggerCallSites += [...skeleton.matchAll(LOGGER_CALL)].length
 
-    // 1. Log sinks: every value written must itself be a scrub() call.
+    // 1. Log sinks: each value written must itself be a choke call (scrub, errText, ...).
     const parsed = parse(file, source)
     const isChokeCallee: IsScrubber = (name) => CHOKE_CALLEES.includes(name)
     for (const sink of sinkCalls(parsed)) {

@@ -1,8 +1,11 @@
 /**
  * End-to-end secret hygiene for the relay token. These tests assert that no
  * fragment of a fabricated relay token (the whole value, its JSON-escaped
- * form, its segments, 8-character windows, its first and last four
- * characters) reaches a thrown error (message, stack, cause chain, own
+ * form, its segments of 8 or more characters, its 8-character windows that
+ * hold no whitespace or control character (every window for a token under
+ * 128 characters; for a longer one every Nth window, N = floor(length / 64),
+ * see forbiddenFragments), its first four characters and its last four)
+ * reaches a thrown error (message, stack, cause chain, own
  * properties, JSON), the plugin log, a tool output string, or the relay
  * server's 500 body and log. The one allowance is the masked tail on the
  * transport-init log line.
@@ -77,7 +80,7 @@ function logDelta(): string {
   return readFileSync(path, "utf8").slice(logStart)
 }
 
-/** The plugin log with the masked-tail hint of the transport-init line removed: the tail is allowed only there. */
+/** The plugin log with the masked-tail hint of the transport-init line removed: those are the lines that may carry the masked tail. */
 function logDeltaWithoutTokenHint(): string {
   return logDelta()
     .split("\n")
@@ -194,7 +197,7 @@ describe("the plugin logger scrubs every field shape of a registered secret", ()
 })
 
 // ---------------------------------------------------------------------------
-// A well-formed token, a hostile host: every transport error path.
+// A well-formed token, a hostile host: the transport error paths exercised below.
 // ---------------------------------------------------------------------------
 
 interface HostileCase {

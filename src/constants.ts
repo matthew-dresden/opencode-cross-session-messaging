@@ -81,7 +81,7 @@ export const MAX_SEGMENTS_PER_SECRET = 16
 export const MAX_REGISTRY_ENTRIES = 4096
 export const MAX_REGISTRY_CHARS = 1_048_576
 
-/** The longest relay token accepted at load; a longer value is refused (reason `too-long`) and registered whole (with its JSON-escaped form), without segments. */
+/** The longest relay token accepted at load; a longer value is refused (reason `too-long`); up to MAX_REGISTRY_CHARS characters it is registered whole (with its JSON-escaped form), without segments, and above that it is refused as `registry-full` with nothing registered. */
 export const MAX_RELAY_TOKEN_CHARS = 512
 
 /**
@@ -94,5 +94,14 @@ export const MAX_RELAY_TOKEN_CHARS = 512
 export const MASK_MIN_LENGTH = 16
 export const MASK_VISIBLE_CHARS = 4
 
-/** Nesting bound for redactValue and for an error cause chain: deep enough for any real chain, finite so a hostile structure cannot stall a log call. */
+/**
+ * Depth cap for redactValue (a value nested deeper becomes a placeholder) and
+ * the depth beyond which scrubError and ScrubbedError replace an error cause
+ * by a placeholder. In redactValue cycles are cut (a reference to an ancestor becomes a
+ * placeholder). The total work of redactValue is NOT bounded: a sub-structure
+ * reachable by several paths is walked once per path, and a wide object or
+ * array is not limited. redactValue's only non-test caller is the plugin
+ * logger (src/logger.ts), which passes the field object a plugin call site
+ * builds.
+ */
 export const MAX_REDACT_DEPTH = 16

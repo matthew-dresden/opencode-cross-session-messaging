@@ -4,8 +4,8 @@
  * The repo's runner is `bun test`, and under Bun the host's Headers/fetch
  * errors do not echo a malformed header value. Node 22 does:
  *   Headers.set: "<value>" is an invalid header value.
- * This file uses only node:test / node:assert and erasable TypeScript, so it
- * runs unchanged under both runners:
+ * This file's test API is node:test / node:assert and its source is erasable
+ * TypeScript, so it runs unchanged under both runners:
  *   bun test src/redact.node.test.ts
  *   node --test src/redact.node.test.ts        (run on Node 22.23.2, which strips types by default)
  * Under Node it proves the scrubbing against the host's real error text;

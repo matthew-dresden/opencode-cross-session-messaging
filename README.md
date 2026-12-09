@@ -81,8 +81,8 @@ registry, request/response, relay-config, and token files are owner-only
   data surface (`/api/*`, `/stats`, `/ws`). Clients send
   `Authorization: Bearer <token>`, or `?token=<token>` where headers are not
   available (dashboard WebSocket). The plugin does not log the full token value;
-  the only part of it that is logged is the masked tail described under
-  Masking below.
+  the one deliberate log of token-derived text is the masked tail described
+  under Masking below.
   Resolution is per side:
   - server: `--token`, then `RELAY_TOKEN`, then the 0600 token file
     `cross-session-relay-token` in the state directory, then generate and
@@ -94,11 +94,15 @@ registry, request/response, relay-config, and token files are owner-only
   Generated tokens are 256-bit; operator-supplied tokens should be
   comparable in strength, and the env or token-file channels are preferred
   over `--token`, which is visible in the local process list.
-- **Token material is scrubbed at one choke point** (`src/redact.ts`).
+- **Token material is scrubbed by one module, the choke point** (`src/redact.ts`),
+  which each sink listed below calls.
   The token that wins resolution on each side (the `connect_relay` argument,
   `CROSS_SESSION_RELAY_TOKEN`, `RELAY_TOKEN`, the config-file token,
   `--token` or the token file) is registered with the scrubber before it is
-  validated, so a refused value is covered too. On the server a source that
+  validated, so a refused value is covered too. (The one earlier exit:
+  `connect_relay` refuses a relay URL that the host allowlist rejects before
+  it touches any token, so a token argument sent with such a URL is not
+  registered.) On the server a source that
   loses resolution is not read. On the client the config file is also read
   for the relay URL and the allowlist, but its `token` field is registered
   and validated only when it is the winning source. A registered token is
@@ -111,8 +115,8 @@ registry, request/response, relay-config, and token files are owner-only
     their stack and `cause` chain) and each finished line is scrubbed again
     before it is written;
   - errors the plugin constructs outside `src/redact.ts`, which are
-    `ScrubbedError` subclasses (message and `cause` chain scrubbed at
-    construction), and errors rejected by `fetch` and by the response body
+    `ScrubbedError` itself or a subclass of it (message and `cause` chain
+    scrubbed at construction), and errors rejected by `fetch` and by the response body
     readers in the relay transport, which `src/transport/relayFetch.ts`
     replaces with scrubbed copies (message, name, stack, `cause` chain);
   - tool output text, V1 and V2, `ask_session` replies included;
@@ -123,14 +127,16 @@ registry, request/response, relay-config, and token files are owner-only
   Not scrubbed: the relay server's HTTP data responses, namely `/stats`
   (per-device peer counts), `/api/poll` (the messages queued for the polling
   client) and the `/api/*` POST replies (register and unregister results,
-  session lists, lookups, ask results), which contain what clients
+  session lists, lookups, ask results and the `{"ok": true}` acknowledgement
+  of `/api/reply`), which contain what clients
   registered or sent plus server-generated fields; the question and reply
   text relayed between sessions; the files in the state directory other than
   the plugin and relay server logs; and anything the host or runtime prints
   itself. `src/redactCallSites.test.ts` (it lives in the repository, not in
   the npm package) discovers the log sinks, error formatting, error
   constructions, throws, `fetch` calls and tool `execute` returns in the
-  source and fails if one bypasses the choke point. As a backstop, `Bearer` (any letter case), whitespace and then a
+  source and fails if a site it finds bypasses the choke point; it matches
+  the patterns described in its header, not every possible emit path. As a backstop, `Bearer` (any letter case), whitespace and then a
   run of at least `MIN_SECRET_CHARS` (8) characters, none of them
   whitespace, `"`, `'`, `<`, `>`, `,` or `;`, is scrubbed even when that
   token was never registered. This matters because on Node 22 `Headers.set`
@@ -138,7 +144,11 @@ registry, request/response, relay-config, and token files are owner-only
   (Bun's does not). The guarantee is "registered tokens and Bearer tokens",
   not "any secret-looking text". A log line whose fields cannot be redacted
   is written with `[fields dropped: redaction failed]` instead, not from the
-  raw object.
+  raw object. Field redaction caps nesting depth at `MAX_REDACT_DEPTH` (16)
+  and cuts cycles; its total work is not bounded (a sub-structure reachable
+  by several paths is walked once per path, and wide arrays are not
+  limited), and its input is the field object a plugin call site passes to
+  the logger.
   - **Malformed tokens are refused whole** at load, and a token the scrubber
     cannot take is refused the same way, with a typed
     `InvalidRelayTokenError` whose message names the source (for example
@@ -195,8 +205,8 @@ registry, request/response, relay-config, and token files are owner-only
     points), never a leading character. The only caller of `maskSecret` is the
     relay transport's `relay:transport:init` log line, whose `tokenHint`
     field is:
-    `****` for a token under 16 characters, `****...` plus the last 4
-    characters from 16 characters up. The numeric constants live in
+    `****` for a token under 16 characters and when no token is configured,
+    `****...` plus the last 4 characters from 16 characters up. The numeric constants live in
     `src/constants.ts`.
 - **Loopback-default bind**: the relay binds `127.0.0.1` unless the operator
   passes an explicit `--host`; binding a wider interface is a deliberate
@@ -306,19 +316,22 @@ test/manual/
 ### Module Dependency Graph
 
 ```
-index.ts
-├── tools/registerSession.ts → registry.ts → xdg.ts, types.ts
-├── tools/listSessions.ts   → registry.ts
-├── tools/askSession.ts      → fileTransport.ts → abort.ts, xdg.ts
-│                            → registry.ts (validation)
-├── inbox.ts                 → fileTransport.ts, askAndWaitForReply.ts, registry.ts
-├── eventHooks.ts            → registry.ts
-├── logger.ts                → constants.ts, redact.ts
-├── redact.ts                → constants.ts
-└── constants.ts (leaf node)
+tools/registerSession.ts → logger.ts, redact.ts, transport/interface.ts
+tools/listSessions.ts    → logger.ts, redact.ts, transport/interface.ts, types.ts, tools/registerSession.ts
+tools/askSession.ts      → constants.ts, logger.ts, redact.ts, transport/interface.ts, types.ts
+fileTransport.ts         → abort.ts, constants.ts, types.ts, xdg.ts
+inbox.ts                 → askAndWaitForReply.ts, constants.ts, fileTransport.ts, logger.ts, redact.ts, registry.ts
+eventHooks.ts            → logger.ts, redact.ts, transport/interface.ts, v2types.ts
+askAndWaitForReply.ts    → abort.ts, constants.ts, types.ts
+registry.ts              → constants.ts, redact.ts, types.ts, xdg.ts
+logger.ts                → constants.ts, redact.ts, xdg.ts
+xdg.ts                   → constants.ts, redact.ts
+abort.ts, types.ts       → redact.ts
+redact.ts                → constants.ts
+constants.ts             (imports nothing from this repository)
 ```
 
-This graph is partial: it draws the file-IPC path only (`relay/`, `transport/`, `config.ts`, `relayPolicy.ts` and the V2 modules are not drawn). `src/redact.ts` is also imported by `abort.ts`, `eventHooks.ts`, `inbox.ts`, `index.ts`, `registry.ts`, `types.ts`, `v2Tools.ts`, `xdg.ts`, the four tools, `relay/cli.ts`, `relay/server.ts`, `relay/token.ts`, `transport/delegating.ts`, `transport/relay.ts`, `transport/relayFetch.ts` and `tui.tsx`; `config.ts` imports `relay/token.ts`.
+Each line lists the repository modules that file imports (type-only imports included), taken from the import statements. The graph is partial: only these modules are drawn as nodes. `src/redact.ts` is also imported by `index.ts`, `v2Tools.ts`, `tools/connectRelay.ts`, `relay/cli.ts`, `relay/server.ts`, `relay/token.ts`, `transport/delegating.ts`, `transport/relay.ts`, `transport/relayFetch.ts` and `tui.tsx`; `config.ts` imports `relay/token.ts`.
 
 ## Known Limitations
 

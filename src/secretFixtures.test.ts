@@ -1,7 +1,8 @@
 /**
  * Shared fixtures for the secret-hygiene suites (not a test file itself: it
  * holds no tests; the `.test.ts` suffix keeps it out of the published
- * tarball, like every other test-support file).
+ * tarball; the package.json `files` list has a negated pattern for
+ * `*.test.ts` files under src).
  *
  * Every secret built here is FABRICATED at run time from non-secret-shaped
  * parts; none is a real credential.
@@ -11,7 +12,7 @@ import { inspect } from "node:util"
 /** The shortest fragment a leak assertion looks for (the scrubbing floor). */
 const WINDOW = 8
 
-/** The leading characters every fabricated secret starts with (distinctive on purpose). */
+/** The leading characters of the secrets makeSecret builds (distinctive on purpose). */
 export const LEAD = "qZx"
 
 function id(n: number): string {
@@ -20,8 +21,9 @@ function id(n: number): string {
 
 /**
  * A fabricated secret of three segments (each >= 8 characters) joined by
- * `separator`. `n` makes every fragment unique per secret, so a leak is
- * attributable and never collides with another secret.
+ * `separator`. `n` is embedded in each segment, so the segments of a secret
+ * built with one `n` differ from those built with another, which lets a leak
+ * be attributed to its secret.
  */
 export function makeSecret(n: number, separator = ""): string {
   return [
@@ -36,8 +38,8 @@ let longSecret: string | undefined
 /**
  * A fabricated secret of at least 64 KiB with an interior newline and a unique
  * head and tail. One value per process: the scrubber registry is bounded
- * (process-wide, by characters), and a single long fixture shared by every
- * suite is registered once.
+ * (process-wide, by characters), so the suites that use this fixture share
+ * one instance, which is registered once.
  */
 export function makeLongSecret(): string {
   longSecret ??= buildLongSecret()
@@ -69,7 +71,7 @@ export interface MalformedVariant {
   make: (n: number) => string
 }
 
-/** Every malformed shape the issue names: newline, CR, CRLF, NUL, TAB, other control, very long. */
+/** The malformed shapes the suites exercise: newline, CR, CRLF, NUL, TAB, other control characters, space, non-ASCII, very long. */
 export const MALFORMED_VARIANTS: MalformedVariant[] = [
   { name: "an interior newline", reason: "control-character", envSafe: true, make: (n) => makeSecret(n, "\n") },
   { name: "an interior CR", reason: "control-character", envSafe: true, make: (n) => makeSecret(n, "\r") },
@@ -82,7 +84,7 @@ export const MALFORMED_VARIANTS: MalformedVariant[] = [
   { name: "a value of at least 64 KiB", reason: "too-long", envSafe: true, make: () => makeLongSecret() },
 ]
 
-/** Substrings of `secret` that must never appear in any output. */
+/** Substrings of `secret` that the suites require to be absent from the outputs they inspect. */
 export function forbiddenFragments(secret: string): string[] {
   const out = new Set<string>([secret, JSON.stringify(secret).slice(1, -1)])
   for (const segment of secret.split(/[\s\u0000-\u001f\u007f]+/)) {
@@ -91,8 +93,10 @@ export function forbiddenFragments(secret: string): string[] {
       out.add(JSON.stringify(segment).slice(1, -1))
     }
   }
-  // Every WINDOW-character window (strided for a very long secret), so a
-  // truncated or re-wrapped echo of any part of the value is caught too.
+  // The WINDOW-character windows that hold no whitespace or control
+  // character: every window while the secret is under 128 characters, every
+  // Nth window (N = floor(length / 64)) from 128 characters up. A truncated or
+  // re-wrapped echo of a part of the value is caught in the windows checked.
   const step = Math.max(1, Math.floor(secret.length / 64))
   for (let at = 0; at + WINDOW <= secret.length; at += step) {
     const window = secret.slice(at, at + WINDOW)
@@ -129,7 +133,7 @@ export function assertNoSecret(
   }
 }
 
-/** A thrown value rendered every way an operator, a log or a host might render it. */
+/** A thrown value rendered the ways the suites inspect it: inspect, JSON, String, and each cause link's message, stack and JSON. */
 export function errorArtifacts(thrown: unknown): Array<[string, string]> {
   if (!(thrown instanceof Error)) return [["thrown value", String(thrown)]]
   const artifacts: Array<[string, string]> = [

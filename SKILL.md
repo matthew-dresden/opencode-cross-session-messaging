@@ -65,8 +65,9 @@ description: 通过 cross-session-messaging 插件与其他 opencode session 协
   the `connect_relay` token argument, `CROSS_SESSION_RELAY_TOKEN`,
   `RELAY_TOKEN`, then the token stored in `cross-session-relay.json`; only
   the relay server reads the 0600 token file in the state directory. Tool
-  outputs and logs are scrubbed of it; the plugin log shows only its last 4 characters, and only for tokens of 16
-  characters or more. Do not ask the user to paste it into a conversation. A
+  outputs and logs are scrubbed of it; the `relay:transport:init` log line
+  shows at most its last 4 characters, and only for tokens of 16 characters
+  or more. Do not ask the user to paste it into a conversation. A
   malformed token (control characters, spaces, non-ASCII, under 8 or over 512
   characters) is refused whole: `connect_relay` returns an error text of the
   form `connect_relay error: the relay token from <source> is not a valid

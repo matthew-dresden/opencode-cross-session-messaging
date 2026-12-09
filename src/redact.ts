@@ -41,8 +41,8 @@
  * each with its own JSON-escaped form. Segments are the pieces left when the
  * value is split on runs of whitespace and control characters (a malformed
  * value echoed by a runtime may be split or re-wrapped, but each long piece is
- * still recognisable). A longer value is registered whole, with its
- * JSON-escaped form and no segments.
+ * still recognisable). A longer value is registered whole (within the
+ * registry bounds), with its JSON-escaped form and no segments.
  *
  * Bounds and eviction policy (fail closed): the registry holds at most
  * MAX_REGISTRY_ENTRIES strings and MAX_REGISTRY_CHARS characters and does not
@@ -104,7 +104,7 @@ export interface RegistryLimits {
 }
 
 export interface RegisterOptions {
-  /** A value longer than this is registered whole, without segments. */
+  /** A value longer than this is registered whole (within the registry bounds), without segments. */
   maxSegmentedChars?: number
 }
 
@@ -161,7 +161,7 @@ export class SecretRegistry {
     if (fresh.size > 0) this.dirty = true
   }
 
-  /** Replaces every registered secret (longest first) and every Bearer credential with a fixed marker. */
+  /** Replaces each registered secret (longest first) and each run the BEARER pattern matches with a fixed marker. */
   scrub(text: string): string {
     if (this.dirty) {
       this.ordered = [...this.secrets].sort((a, b) => b.length - a.length)
@@ -211,9 +211,9 @@ export function errText(err: unknown): string {
  * The masked form of a secret for human eyes: the placeholder for a secret
  * shorter than MASK_MIN_LENGTH characters (and for non-string or empty
  * input), otherwise the placeholder, `...` and the last MASK_VISIBLE_CHARS
- * characters. Counted and sliced by Unicode code points. The plugin's only
- * masking function (src/redactCallSites.test.ts flags `.slice` and friends
- * on token-like names elsewhere).
+ * characters. Counted and sliced by Unicode code points. This is the
+ * plugin's masking function (src/redactCallSites.test.ts flags `.slice` and
+ * friends on token-like names elsewhere).
  */
 export function maskSecret(secret: unknown): string {
   if (typeof secret !== "string") return MASK_PLACEHOLDER
@@ -245,10 +245,10 @@ function copyError(err: unknown, depth: number): ScrubbedError {
 
 /**
  * An Error whose message and cause chain are scrubbed at construction. The
- * errors the plugin constructs outside this file extend this class
- * (src/redactCallSites.test.ts flags a `new XError` or `extends` of anything
- * else), so a secret registered before construction does not survive in the
- * message or the cause chain.
+ * errors the plugin constructs outside this file are ScrubbedError itself or
+ * a subclass of it (src/redactCallSites.test.ts flags a `new XError` or an
+ * `extends` of anything else), so a secret registered before construction
+ * does not survive in the message or the cause chain.
  */
 export class ScrubbedError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -260,7 +260,8 @@ export class ScrubbedError extends Error {
 /**
  * A scrubbed copy of any caught value, for errors that originate in the host
  * (fetch, Headers): message, name, stack, string code and the cause chain are
- * scrubbed; other own properties are dropped. The chain is depth-bounded.
+ * scrubbed; other own properties are dropped. The chain is cut once its
+ * depth exceeds MAX_REDACT_DEPTH.
  */
 export function scrubError(err: unknown): Error {
   return copyError(err, 0)
@@ -337,12 +338,15 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
 }
 
 /**
- * A deep, cycle-safe, depth-bounded, scrubbed copy of a log object (or any
- * value) that is safe to JSON.stringify. Strings and object keys are
+ * A scrubbed copy of a log object (or any value) that is safe to
+ * JSON.stringify. Depth is capped at MAX_REDACT_DEPTH and cycles are cut, but
+ * the total work is not bounded: a sub-structure reachable by several paths
+ * is walked once per path and wide arrays are not limited. Its only non-test
+ * caller is the plugin logger (src/logger.ts). Strings and object keys are
  * scrubbed, Errors become plain objects (cause chain and AggregateError
  * members included), binary values become a fixed placeholder. A value whose
  * structure cannot even be enumerated (a hostile Proxy) throws, and the
- * caller must fail closed - never serialise the raw value instead.
+ * caller must fail closed and not serialise the raw value instead.
  */
 export function redactValue(value: unknown): unknown {
   return walk(value, 0, new Set())

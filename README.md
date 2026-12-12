@@ -399,6 +399,12 @@ The lines list the repository modules that the named file imports (type-only imp
   - `.github/workflows/ci.yml`: `pr-title`, `lint`, `build`, `test`, `license-check`, `tarball-check`, `version-immutability`
   - `.github/workflows/security.yml`: `gitleaks full-history scan`
 
+## Security
+
+- **Pre-push secret scan** (`githooks/pre-push` → `scripts/security/scan-push-range.sh`; AzDO 2982, owner approved 2026-12-08): before a push transfers commits, gitleaks scans exactly the pushed range — per pushed ref, the pushed sha minus the remote's sha for an update, or the pushed commits minus the remote-tracking refs for a creation; deletions transfer nothing and are skipped; malformed pre-push input or a missing gitleaks fails the push without a scan. Unrelated tags and branches that are not ancestors of a pushed tip stay out of range, so a shared clone does not block on them. Details: [`scripts/security/README.md`](./scripts/security/README.md).
+- **Install**: `bash scripts/security/install-hooks.sh` — requires gitleaks on PATH; it also runs via the package `prepare` lifecycle and skips itself in packed copies without a `.git` directory and under `CI=true`.
+- **CI backstop**: the full-history gitleaks scan (see Repository controls above) runs on every push and pull request, so a missing local hook cannot skip the gate.
+
 ## License
 
 MIT

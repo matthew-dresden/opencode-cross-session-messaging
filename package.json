@@ -44,6 +44,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "prepare": "bash scripts/security/install-hooks.sh",
     "prepublishOnly": "tsc --noEmit",
     "relay": "bun run src/relay/cli.ts",
     "relay:start": "bun run src/relay/cli.ts",

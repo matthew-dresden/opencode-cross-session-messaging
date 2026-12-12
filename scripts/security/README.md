@@ -1,0 +1,8 @@
+# Security kit
+
+Enforces the house rule: no secret-shaped material (real, test, or synthetic) in code or git history, ever. Real credentials are fetched from AWS SSM at runtime; test crypto material is generated at runtime.
+
+- Install: `scripts/security/install-hooks.sh` (requires gitleaks on PATH). It runs automatically through the package `prepare` lifecycle in a dev checkout: it skips in a packed/cloned copy without a `.git` directory, skips under `CI=true` (CI enforcement lives in the security workflow, which provisions its own pinned gitleaks binary), and fails the install when gitleaks is missing so a silent, unenforced checkout cannot happen.
+- `githooks/pre-push` runs `scripts/security/scan-push-range.sh`: the commits the push transfers (AzDO 2982, owner approved 2026-12-08: the hook scan is scoped to the pushed range so unrelated tags and branches that are not ancestors of a pushed tip no longer block a push in a shared clone; there is no pre-commit hook in this repository). Per pushed ref, the scan covers the pushed sha minus the remote's sha for an update, and the pushed commits minus the remote-tracking refs for a creation; deletions transfer nothing and are skipped; malformed pre-push input fails the push without a scan, as does a missing gitleaks. gitleaks picks up the repository's `.gitleaks.toml` from the source directory.
+- CI (`.github/workflows/security.yml`) runs the full-history `gitleaks detect` on every push and PR (gitleaks pinned to v8.30.1) - the backstop that catches a finding outside a push's range and the gate that holds when the local hook is missing.
+- A finding blocks the operation: remove the material (or purge history with `git filter-repo`) and use runtime generation instead.

@@ -133,7 +133,7 @@ function pullRequestWorkflows(): Map<string, string[]> {
   for (const file of readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
     const text = readFileSync(join(workflowDir, file), "utf8")
     const triggers = topLevelBlock(text, "on")
-    if (triggers.some((line) => /^ {2}pull_request:/.test(line))) {
+    if (triggers.some((line) => /^ {2}pull_request(?:_target)?:/.test(line))) {
       found.set(`.github/workflows/${file}`, workflowJobs(text).map((job) => job.check))
     }
   }
@@ -370,7 +370,9 @@ describe("README documents the repository controls without overstating them", ()
       ".github/workflows/actionlint.yml",
       ".github/workflows/automerge.yml",
       ".github/workflows/ci.yml",
+      ".github/workflows/dependabot-auto-merge.yml",
       ".github/workflows/security.yml",
+      ".github/workflows/verdict-gate.yml",
     ])
     for (const [file, checks] of workflows) {
       const lines = documented.filter((line) => backticked(line).includes(file) && /^\s+- /.test(line))
@@ -633,5 +635,26 @@ describe(".gitleaks.toml extends the default rules and adds the PEM private key 
     const toml = readToml()
     expect(toml).toMatch(/^\[\[rules\]\]\nid = "pem-private-key-block"$/m)
     expect(toml).toContain("regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''")
+  })
+})
+
+describe("the verdict gate's required-checks input mirrors the emitted checks", () => {
+  test("the gate requires exactly the emitted checks minus the documented exclusions", () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
+    const match = /^ *required-checks: "([^"]+)"/m.exec(text)
+    expect(match).not.toBeNull()
+    const gate = (match![1] ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "")
+    const emitted = new Set([...pullRequestWorkflows().values()].flat())
+    // The gate cannot attest itself (its own run is in flight while it runs);
+    // version-immutability is skipped by design for release-bot PRs; the
+    // automerge enablement checks are not branch-protection required.
+    const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"])
+    const expected = [...emitted].filter((name) => !exclusions.has(name)).sort()
+    expect([...gate].sort()).toEqual(expected)
+  })
+
+  test("comment re-runs stay guarded to pull-request comments", () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
+    expect(text.includes("github.event.issue.pull_request != null")).toBe(true)
   })
 })

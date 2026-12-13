@@ -11,18 +11,26 @@
 # panel posts a verdict attesting the current head, this check reports a typed
 # refusal - a missing verdict is never a pass.
 #
-# Triggers: pull_request_target gates every push to a pull request, and
-# issue_comment (created, edited) re-runs the gate when a comment lands - the
-# verdict marker IS a comment, so the gate turns green the moment the panel's
-# verdict arrives, without a new push. pull_request_target is deliberate: the
-# workflow file that executes always comes from this repository's default
-# branch, so a pull request can never weaken or replace its own gate. It is
-# safe here because the job checks out no code and runs no script - the only
-# executed code is the SHA-pinned composite from the release kit, the token is
-# the declared read-only GITHUB_TOKEN, and the inputs are workflow constants
-# and the event's pull-request number. Only pull-request comments re-run the
-# gate (the job's if guards that), and the workflow never reads the comment
-# text itself: the gate module fetches the comments through the API itself.
+# Triggers: pull_request (types opened/synchronize/reopened) gates every push
+# to a pull request, and issue_comment (created, edited) re-runs the gate
+# when a comment lands - the verdict marker IS a comment, so the gate turns
+# green the moment the panel's verdict arrives, without a new push.
+# pull_request_target is NOT used: since 2026-12-02 GitHub blocks it in
+# public repositories without an explicit Actions event policy, and a blocked
+# run dies as a zero-job startup_failure - this workflow startup-failed on
+# its pull-request events while it rode pull_request_target (the same caller
+# measured 47 startup_failures on zai-multi-account; the fix pattern is that
+# repo's PR #30). Under plain pull_request the workflow file that executes is
+# the pull request's merge-ref copy, so a pull request CAN weaken its own
+# gate copy; what keeps the gate honest is that the executed code is the
+# SHA-pinned composite from the release kit (never the pull request's), the
+# job checks out no code and runs no pull-request script, and the enforcement
+# plane a pull request cannot rewrite is branch protection's required checks
+# once the owner arms them plus CODEOWNERS review of .github/ - and the
+# issue_comment path executes the default branch's copy of this workflow.
+# Only pull-request comments re-run the gate (the job's if guards that), and
+# the workflow never reads the comment text itself: the gate module fetches
+# the comments through the API itself.
 #
 # required-checks mirrors the branch-protection required
 # contexts that produce a check run on every pull-request head, minus
@@ -42,7 +50,8 @@
 name: Verdict Gate
 
 on:
-  pull_request_target:
+  pull_request:
+    types: [opened, synchronize, reopened]
   issue_comment:
     types: [created, edited]
 
@@ -57,7 +66,7 @@ concurrency:
 
 jobs:
   verdict-gate:
-    if: ${{ github.event_name == 'pull_request_target' || github.event.issue.pull_request != null }}
+    if: ${{ github.event_name == 'pull_request' || github.event.issue.pull_request != null }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:

@@ -133,7 +133,7 @@ function pullRequestWorkflows(): Map<string, string[]> {
   for (const file of readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
     const text = readFileSync(join(workflowDir, file), "utf8")
     const triggers = topLevelBlock(text, "on")
-    if (triggers.some((line) => /^ {2}pull_request:/.test(line))) {
+    if (triggers.some((line) => /^ {2}pull_request(?:_target)?:/.test(line))) {
       found.set(`.github/workflows/${file}`, workflowJobs(text).map((job) => job.check))
     }
   }
@@ -370,7 +370,9 @@ describe("README documents the repository controls without overstating them", ()
       ".github/workflows/actionlint.yml",
       ".github/workflows/automerge.yml",
       ".github/workflows/ci.yml",
+      ".github/workflows/dependabot-auto-merge.yml",
       ".github/workflows/security.yml",
+      ".github/workflows/verdict-gate.yml",
     ])
     for (const [file, checks] of workflows) {
       const lines = documented.filter((line) => backticked(line).includes(file) && /^\s+- /.test(line))

@@ -398,6 +398,7 @@ The lines list the repository modules that the named file imports (type-only imp
   - `.github/workflows/automerge.yml`: `enable-automerge`
   - `.github/workflows/ci.yml`: `pr-title`, `lint`, `build`, `test`, `license-check`, `tarball-check`, `version-immutability`
   - `.github/workflows/security.yml`: `gitleaks full-history scan`
+  - `.github/workflows/verdict-gate.yml`: `verdict-gate`
 
 ## Security
 

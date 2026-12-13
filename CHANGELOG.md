@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.0] - 2026-12-13
+
+### Maintenance
+
+- add the release kit verdict gate caller (AzDO #2979) (#25)
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

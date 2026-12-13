@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.0] - 2026-12-13
+
+### Maintenance
+
+- the caller rides pull_request - pull_request_target is platform-blocked (#27)
+
 ## [1.5.0] - 2026-12-13
 
 ### Maintenance

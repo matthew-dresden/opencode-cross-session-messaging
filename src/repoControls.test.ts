@@ -637,3 +637,24 @@ describe(".gitleaks.toml extends the default rules and adds the PEM private key 
     expect(toml).toContain("regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''")
   })
 })
+
+describe("the verdict gate's required-checks input mirrors the emitted checks", () => {
+  test("the gate requires exactly the emitted checks minus the documented exclusions", () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
+    const match = /^ *required-checks: "([^"]+)"/m.exec(text)
+    expect(match).not.toBeNull()
+    const gate = (match![1] ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "")
+    const emitted = new Set([...pullRequestWorkflows().values()].flat())
+    // The gate cannot attest itself (its own run is in flight while it runs);
+    // version-immutability is skipped by design for release-bot PRs; the
+    // automerge enablement checks are not branch-protection required.
+    const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"])
+    const expected = [...emitted].filter((name) => !exclusions.has(name)).sort()
+    expect([...gate].sort()).toEqual(expected)
+  })
+
+  test("comment re-runs stay guarded to pull-request comments", () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
+    expect(text.includes("github.event.issue.pull_request != null")).toBe(true)
+  })
+})

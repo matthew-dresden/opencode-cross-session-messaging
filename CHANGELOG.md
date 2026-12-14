@@ -4,6 +4,7 @@
 
 ### Maintenance
 
+- the release flow rides the shared kit's reusable workflow (AzDO #2962) (#31)
 - the disarm mutation rides gh's typed field (-F), not the raw field (-f) (#30)
 - the automerge arms only on a verdict marker attesting the current head (AzDO #3115) (#29)
 - the caller rides pull_request - pull_request_target is platform-blocked (#27)

@@ -1,9 +1,11 @@
 # Changelog
 
-## [1.6.0] - 2026-12-13
+## [1.6.0] - 2026-12-14
 
 ### Maintenance
 
+- the disarm mutation rides gh's typed field (-F), not the raw field (-f) (#30)
+- the automerge arms only on a verdict marker attesting the current head (AzDO #3115) (#29)
 - the caller rides pull_request - pull_request_target is platform-blocked (#27)
 
 ## [1.5.0] - 2026-12-13

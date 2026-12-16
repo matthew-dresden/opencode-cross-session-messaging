@@ -1,9 +1,10 @@
 # Changelog
 
-## [1.7.0] - 2026-12-14
+## [1.7.0] - 2026-12-16
 
 ### Maintenance
 
+- bind the kit pin - advance to fc6b650 and add the gate-pin binding test (zai #33 adjudication follow-up) (#34)
 - the kit caller grants its nested jobs' contents:read request (AzDO #2961) (#32)
 - v1.6.0 (#28)
 

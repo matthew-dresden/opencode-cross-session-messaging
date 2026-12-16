@@ -64,6 +64,11 @@ jobs:
 
       - name: Unit and functional tests (upstream runner — bun test)
         shell: bash
+        # Same injection as ci.yml's test step: the binding test's resolve
+        # block needs the token on GitHub-hosted runners (shared anonymous
+        # quota measured 403 on this PR's first head).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bun test
 
       - name: License and NOTICE compliance

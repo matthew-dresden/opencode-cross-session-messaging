@@ -90,6 +90,13 @@ jobs:
 
       - name: Unit and functional tests (upstream runner — bun test)
         shell: bash
+        # The verdict-gate-caller binding test's resolve block reads the kit
+        # repo's public API; the token lifts the run off the anonymous quota
+        # (GitHub-hosted runner IPs share a 60/hr ceiling - measured 403 on
+        # this PR). GITHUB_TOKEN is NOT auto-exported to run: steps, so the
+        # explicit env mapping is the only injection path.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bun test
 
   license-check:

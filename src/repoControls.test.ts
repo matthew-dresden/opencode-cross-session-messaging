@@ -653,8 +653,10 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     expect([...gate].sort()).toEqual(expected)
   })
 
-  test("comment re-runs stay guarded to pull-request comments", () => {
+  test("the gate never skips: sole pull_request trigger with the labeled type, no issue_comment re-run, no job-level if", () => {
     const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
-    expect(text.includes("github.event.issue.pull_request != null")).toBe(true)
+    expect(text).toMatch(/^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, labeled\]$/m)
+    expect(text).not.toMatch(/^ {2}issue_comment:/m)
+    expect(text).not.toMatch(/^ {4}if:/m)
   })
 })

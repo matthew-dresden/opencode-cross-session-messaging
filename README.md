@@ -402,6 +402,7 @@ The lines list the repository modules that the named file imports (type-only imp
   - `.github/workflows/dependabot-auto-merge.yml`: `dependabot-auto-merge`
   - `.github/workflows/security.yml`: `gitleaks full-history scan`
   - `.github/workflows/verdict-gate.yml`: `verdict-gate`
+    The gate's `required-checks` input lists every context main's branch protection requires except the three it cannot attest by construction - `verdict-gate` (its own run is in flight), `version-immutability` (skipped by design on release-bot PRs) and `CodeQL` (which concluded `neutral` on 19 of the 48 release pull requests checked across the fleet on 2026-12-21, and on every Dependabot pull request; the gate action refuses every conclusion but success while branch protection counts `neutral` as passing) - including the CodeQL default-setup `Analyze (...)` contexts, which no workflow file emits.
 
 ## Security
 

@@ -647,10 +647,25 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     const emitted = new Set([...pullRequestWorkflows().values()].flat())
     // The gate cannot attest itself (its own run is in flight while it runs);
     // version-immutability is skipped by design for release-bot PRs; the
-    // automerge enablement checks are not branch-protection required.
+    // automerge enablement checks are not branch-protection required. The
+    // Analyze (...) contexts are platform-emitted and declared in the
+    // constant; CodeQL is excluded because of its neutral conclusion.
     const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"])
-    const expected = [...emitted].filter((name) => !exclusions.has(name)).sort()
+    // CodeQL default setup emits these check runs from the platform's
+    // configuration, not from a workflow file; main's branch protection
+    // requires them, so the gate's verdict must attest them too. The CodeQL
+    // summary check stays out: it concludes neutral on some release-bot pull
+    // requests and on every Dependabot pull request, and the gate action
+    // refuses every conclusion but success.
+    const codeqlRequiredChecks = ["Analyze (actions)", "Analyze (javascript-typescript)", "Analyze (python)"]
+    const expected = [...[...emitted].filter((name) => !exclusions.has(name)), ...codeqlRequiredChecks].sort()
     expect([...gate].sort()).toEqual(expected)
+    // The three by-construction exclusions must stay out of the input:
+    // the gate cannot attest its own run, and it refuses skipped and
+    // neutral conclusions that branch protection counts as passing.
+    for (const name of ["verdict-gate", "version-immutability", "CodeQL"]) {
+      expect(gate.includes(name), `the gate must not list ${name}`).toBe(false)
+    }
   })
 
   test("the gate never skips: sole pull_request trigger with the labeled type, no issue_comment re-run, no job-level if", () => {
@@ -658,5 +673,25 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     expect(text).toMatch(/^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, labeled\]$/m)
     expect(text).not.toMatch(/^ {2}issue_comment:/m)
     expect(text).not.toMatch(/^ {4}if:/m)
+  })
+})
+
+describe("every workflow action is pinned to a commit SHA (AzDO #3114)", () => {
+  test("every uses: under .github/workflows is <action>@<40-hex sha> followed by a trailing comment naming its tag or marker", () => {
+    const offenders: string[] = []
+    let examined = 0
+    for (const file of readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+      readFileSync(join(workflowDir, file), "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          if (!/^\s*(?:- )?uses:/.test(line)) return
+          examined += 1
+          if (!/^\s*(?:- )?uses:\s*[\w./-]+@[0-9a-f]{40}\s+#\s+\S/.test(line)) {
+            offenders.push(`${file}:${index + 1}: ${line.trim()}`)
+          }
+        })
+    }
+    expect(examined > 0, "no uses: lines found under .github/workflows").toBe(true)
+    expect(offenders, "unpinned or comment-less uses: lines found").toEqual([])
   })
 })

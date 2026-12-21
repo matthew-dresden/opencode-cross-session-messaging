@@ -79,6 +79,21 @@
 # marks `verdict-gate` required, no pull request merges without a verdict
 # attesting its current head. Until then the check is advisory.
 #
+# The required-checks input lists every context main's branch protection
+# requires, minus the ones the gate cannot attest by construction: itself
+# (its own run is in flight while it evaluates); version-immutability
+# (skipped by design on release-bot PRs); and CodeQL (concluded neutral on
+# 19 of the 48 release pull requests checked across the fleet on
+# 2026-12-21, and on every Dependabot pull request). The pinned gate action
+# refuses every conclusion but success, while branch protection counts
+# skipped and neutral as passing, so listing either would refuse pull
+# requests protection lets merge. The Analyze (...) contexts are check
+# runs of CodeQL default setup, not of a workflow file, so they are
+# declared in src/repoControls.test.ts next to the checks the workflow
+# files emit; that test fails when this input and the emitted checks
+# drift apart. A change to the protection contexts needs a matching
+# change here.
+#
 # Pinned to kit main 9971afac613ad96ea22457e18665d59aa492bedd; bump the pin
 # when the kit's main moves.
 name: Verdict Gate
@@ -121,5 +136,5 @@ jobs:
           pr-number: ${{ github.event.pull_request.number }}
           marker: "VERDICT-PANEL: APPROVED"
           writer: ${{ vars.RELEASE_JUDGE_BOT_LOGIN }}
-          required-checks: "pr-title, lint, build, test, license-check, tarball-check, actionlint, gitleaks full-history scan"
+          required-checks: "pr-title, lint, build, test, license-check, tarball-check, actionlint, gitleaks full-history scan, Analyze (actions), Analyze (javascript-typescript), Analyze (python)"
           token: ${{ secrets.GITHUB_TOKEN }}

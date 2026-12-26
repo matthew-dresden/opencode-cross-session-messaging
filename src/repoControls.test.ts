@@ -1,6 +1,7 @@
 // Repository controls: CODEOWNERS, the pull request template's verdict gate, the
-// README "Repository controls" section, the gitleaks configuration, and the
-// shape of the actionlint and security workflows.
+// README "Repository controls" section, the gitleaks configuration, the
+// shape of the actionlint and security workflows, the verdict gate's
+// required-checks input mirror, and the every-workflow uses: pin check.
 //
 // These are plain file assertions (no mocks): each test reads the real files in
 // the working tree, so deleting or weakening a control fails here.
@@ -638,19 +639,42 @@ describe(".gitleaks.toml extends the default rules and adds the PEM private key 
   })
 })
 
-describe("the verdict gate's required-checks input mirrors the emitted checks", () => {
-  test("the gate requires exactly the emitted checks minus the documented exclusions", () => {
+describe("the verdict gate's required-checks input mirrors the emitted checks minus the documented exclusions plus the CodeQL default-setup Analyze (...) contexts", () => {
+  /** Parses the gate's quoted required-checks literal into its context names, failing fast when the quoted input is missing. */
+  const gateChecks = () => {
     const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8")
     const match = /^ *required-checks: "([^"]+)"/m.exec(text)
-    expect(match).not.toBeNull()
-    const gate = (match![1] ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "")
+    expect(match, "the gate's required-checks input must be a quoted string").not.toBeNull()
+    return (match![1] ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "")
+  }
+
+  test("the gate requires exactly the emitted checks minus the documented exclusions plus the CodeQL default-setup Analyze (...) contexts", () => {
+    const gate = gateChecks()
     const emitted = new Set([...pullRequestWorkflows().values()].flat())
     // The gate cannot attest itself (its own run is in flight while it runs);
     // version-immutability is skipped by design for release-bot PRs; the
-    // automerge enablement checks are not branch-protection required.
+    // automerge enablement checks are not branch-protection required. The
+    // Analyze (...) contexts are platform-emitted and declared in the
+    // constant.
     const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"])
-    const expected = [...emitted].filter((name) => !exclusions.has(name)).sort()
+    // CodeQL default setup emits these check runs from the platform's
+    // configuration, not from a workflow file; main's branch protection
+    // requires them, so the gate's verdict must attest them too. The CodeQL
+    // summary check stays out: it concludes neutral on some release-bot pull
+    // requests, and the gate action refuses every conclusion but success.
+    const codeqlRequiredChecks = ["Analyze (actions)", "Analyze (javascript-typescript)", "Analyze (python)"]
+    const expected = [...[...emitted].filter((name) => !exclusions.has(name)), ...codeqlRequiredChecks].sort()
     expect([...gate].sort()).toEqual(expected)
+  })
+
+  test("the gate does not list the contexts it cannot attest by construction (itself, version-immutability, CodeQL)", () => {
+    const gate = gateChecks()
+    // The gate cannot attest its own run, and it refuses the skipped and
+    // neutral conclusions that branch protection counts as passing, so the
+    // three by-construction exclusions must stay out of the input.
+    for (const name of ["verdict-gate", "version-immutability", "CodeQL"]) {
+      expect(!gate.includes(name), `the gate must not list ${name}`).toBe(true)
+    }
   })
 
   test("the gate never skips: sole pull_request trigger with the labeled type, no issue_comment re-run, no job-level if", () => {
@@ -658,5 +682,31 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     expect(text).toMatch(/^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, labeled\]$/m)
     expect(text).not.toMatch(/^ {2}issue_comment:/m)
     expect(text).not.toMatch(/^ {4}if:/m)
+  })
+})
+
+describe("every workflow action is pinned to a commit SHA (AzDO #3114)", () => {
+  const PINNED_USES = /^\s*(?:- )?uses:\s*[\w./-]+@[0-9a-f]{40}\s+#\s+\S/
+  const USES_KEY = /(?:^|[{,\s])["']?uses["']?\s*:/
+  const TAG_REF = /[\w.-]+\/[\w./-]+@(?:v\d[\w.-]*|main|master)\b/
+
+  test("every uses: in every .yml and .yaml workflow is a block-style <action>@<40-hex sha> followed by a trailing comment, and no tag-form action reference remains", () => {
+    const offenders: string[] = []
+    let examined = 0
+    for (const file of readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+      readFileSync(join(workflowDir, file), "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          if (line.trimStart().startsWith("#")) return
+          const codeText = line.replace(/\s+#.*$/, "")
+          if (USES_KEY.test(codeText)) {
+            examined += 1
+            if (!PINNED_USES.test(line)) offenders.push(`${file}:${index + 1}: ${line.trim()}`)
+          }
+          if (TAG_REF.test(codeText)) offenders.push(`${file}:${index + 1}: tag-form action reference: ${line.trim()}`)
+        })
+    }
+    expect(examined > 0, "no uses: lines found under .github/workflows").toBe(true)
+    expect(offenders, "unpinned, non-block-style, comment-less or tag-form uses: lines found").toEqual([])
   })
 })

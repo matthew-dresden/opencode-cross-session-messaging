@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.0] - 2026-12-26
+
+### Maintenance
+
+- pin every action to a commit SHA and align the verdict gate's required checks (AzDO #3114) (#39)
+- port the never-skip gate redesign (pull_request-only, kit pin 9971afac) (#37)
+- bind the kit pin - advance to fc6b650 and add the gate-pin binding test (zai #33 adjudication follow-up) (#34)
+- the kit caller grants its nested jobs' contents:read request (AzDO #2961) (#32)
+- v1.6.0 (#28)
+
 ## [1.6.0] - 2026-12-14
 
 ### Maintenance

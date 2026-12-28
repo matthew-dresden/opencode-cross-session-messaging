@@ -1,6 +1,10 @@
 # Changelog
 
-## [1.7.0] - 2026-12-26
+## [1.7.0] - 2026-12-28
+
+### Added
+
+- the dispatch listener and the automerge plane's release emission (AzDO #3249) (#43)
 
 ### Maintenance
 
